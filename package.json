@@ -4,8 +4,8 @@
   "description": "Offline-first AI coding app (local GGUF model via llama-cpp-pro + optional cloud API keys)",
   "private": true,
   "scripts": {
-    "build:web": "echo \"No build step needed — www/index.html is already static, ready-to-ship HTML.\"",
-    "sync": "cap sync android",
+    "build:web": "vite build",
+    "sync": "npm run build:web && cap sync android",
     "open:android": "cap open android",
     "build:apk:debug": "cd android && ./gradlew assembleDebug",
     "build:apk:release": "cd android && ./gradlew assembleRelease"
@@ -16,6 +16,7 @@
     "llama-cpp-pro": "^0.2.1"
   },
   "devDependencies": {
-    "@capacitor/cli": "^6.1.2"
+    "@capacitor/cli": "^6.1.2",
+    "vite": "^6.4.1"
   }
 }
