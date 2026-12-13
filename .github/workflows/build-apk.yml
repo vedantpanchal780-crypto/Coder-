@@ -31,6 +31,9 @@ jobs:
 
       - name: Patch AndroidManifest + variables.gradle
         run: node scripts/patch-android.js
+        
+      - name: Build web assets
+        run: npm run build --if-present && npm run build:web --if-present
 
       - name: Sync web assets + plugins into Android project
         run: npx cap sync android
