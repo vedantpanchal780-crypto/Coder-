@@ -717,6 +717,12 @@ const llamaModuleReady = (async () => {
   }
 
   async function loadLocalModel(){
+    const currentCtx = state.engine.ctx;
+    try { await releaseAllLlama(); } catch(e) {}
+    if (currentCtx?.release) {
+      try { await currentCtx.release(); } catch(e) {}
+    }
+    state.engine.ctx = null;
     await llamaModuleReady;
     const plugin = getLlamaPlugin();
     if (typeof initLlama !== 'function') {
@@ -728,10 +734,6 @@ const llamaModuleReady = (async () => {
     setEngineStatus('Loading model…', 'loading');
     log('Loading model: ' + modelPath);
     try {
-      if (state.engine.ctx && typeof releaseAllLlama === 'function') {
-        await releaseAllLlama();
-        state.engine.ctx = null;
-      }
       const ctx = await initLlama({
         model: modelPath,
         n_ctx: 1024,
@@ -740,12 +742,10 @@ const llamaModuleReady = (async () => {
         use_mmap: true,
         n_gpu_layers: 0
       });
-      ctx.model = ctx.model || {};
-      ctx.model.chatTemplates = { minja: false, llamaChat: false };
       state.engine.ctx = ctx;
       state.engine.status = 'ready';
+      setEngineStatus('Local - ready', 'ready');
       await bindTokenListeners(plugin);
-      setEngineStatus('Offline — ready', 'ready');
       $('#offlineStatusHint').textContent = 'Model loaded. Context id: ' + (ctx.contextId ?? ctx.id ?? 0);
       log('Model loaded successfully.', 'ok');
     } catch(e){
