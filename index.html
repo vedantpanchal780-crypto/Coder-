@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CodeQueue Studio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<style>
+:root{--bg:#0f1115;--p:#151821;--p2:#1b1f2a;--ln:#262b37;--tx:#e7e9ef;--mu:#8a92a6;--ac:#7db4ff;--ok:#4ade80;--wn:#f5b84b;--er:#f87171}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{display:flex;flex-direction:column;height:100dvh;overflow:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+button,input,textarea{font:inherit;color:inherit}
+button{background:var(--p2);border:1px solid var(--ln);border-radius:10px;padding:0 12px;min-height:40px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;transition:background .15s,transform .1s}
+button:active{transform:scale(.96);background:#232838}
+button.pri{background:var(--ac);border-color:var(--ac);color:#0b1220;font-weight:600}
+button.ico{width:40px;padding:0;justify-content:center;flex:none}
+svg.i{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.top{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--ln)}
+.top h1{flex:1;margin:0;font-size:16px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#eng{font-size:13px;max-width:58%;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mu);flex:none}
+.dot.ok{background:var(--ok)}.dot.wn{background:var(--wn)}.dot.er{background:var(--er)}
+.tabs,.sub{display:flex;gap:6px;padding:8px 10px;border-bottom:1px solid var(--ln);align-items:center}
+.tabs button{flex:1;justify-content:center}
+.on{background:#222a3c!important;border-color:var(--ac)!important;color:var(--ac)}
+.sp{flex:1}
+main{flex:1;min-height:0;display:flex}
+.pane{flex:1;min-width:0;display:none;flex-direction:column}
+body[data-pane=chat] #chat,body[data-pane=view] #view{display:flex}
+@media(min-width:900px){.tabs{display:none}.pane{display:flex}#chat{max-width:46%;border-right:1px solid var(--ln)}}
+#msgs{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:12px}
+.m{max-width:92%;padding:10px 12px;border-radius:14px;white-space:pre-wrap;word-break:break-word}
+.m.u{align-self:flex-end;background:#1d2a45;border:1px solid #2a3b5e}
+.m.a{align-self:flex-start;background:var(--p);border:1px solid var(--ln)}
+.m .f{font-size:12px;color:var(--mu);margin-top:4px}
+.m .er{color:var(--er);margin-top:6px}
+.chip{margin-top:8px;border-color:var(--ac);color:var(--ac);min-height:36px}
+.empty{margin:auto;text-align:center;color:var(--mu);max-width:290px}
+.empty b{display:block;color:var(--tx);font-size:17px;margin-bottom:6px}
+.comp{border-top:1px solid var(--ln);padding:8px 10px}
+.row{display:flex;gap:8px;align-items:flex-end}
+textarea,input[type=text],input[type=password]{width:100%;background:var(--p);border:1px solid var(--ln);border-radius:12px;padding:10px 12px;outline:none}
+textarea{flex:1;resize:none;min-height:42px;max-height:140px}
+textarea:focus,input:focus{border-color:var(--ac)}
+.atts{display:flex;gap:6px;flex-wrap:wrap}.atts:not(:empty){margin-bottom:6px}
+.att{display:flex;align-items:center;gap:4px;background:var(--p2);border:1px solid var(--ln);border-radius:8px;padding:2px 4px 2px 8px;font-size:12px;max-width:180px}
+.att span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att button{min-height:26px;width:26px;border:0;background:none;padding:0;justify-content:center}
+#frame{flex:1;border:0;width:100%;background:#fff}
+#code{display:none;flex:1;margin:0;overflow:auto;padding:12px;font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre;color:#c9d1e3}
+#view[data-tab=code] #frame{display:none}#view[data-tab=code] #code{display:block}
+#side{position:fixed;inset:0 auto 0 0;width:min(300px,86vw);z-index:20;background:var(--p);border-right:1px solid var(--ln);display:flex;flex-direction:column;transform:translateX(-100%);transition:transform .22s;padding-top:env(safe-area-inset-top)}
+body.side #side{transform:none}
+#scrim{position:fixed;inset:0;background:#0009;z-index:15;display:none}body.side #scrim{display:block}
+#side header{display:flex;align-items:center;gap:8px;padding:10px}#side header b{flex:1}
+#side .new{margin:0 10px 8px;justify-content:center}
+#list{flex:1;overflow:auto;padding:0 6px 10px}
+.ci{display:flex;align-items:center;gap:2px;border-radius:10px;padding:2px 2px 2px 10px;cursor:pointer;border:1px solid transparent}
+.ci.on{background:#1b2336;border-color:#2a3b5e}
+.ci .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ci button{border:0;background:none;color:var(--mu)}
+#modal{position:fixed;inset:0;z-index:30;background:#000a;display:none;align-items:flex-end;justify-content:center}
+#modal.on{display:flex}
+.sheet{width:100%;max-width:520px;max-height:92dvh;overflow:auto;background:var(--p);border:1px solid var(--ln);border-radius:18px 18px 0 0;padding:16px;display:flex;flex-direction:column;gap:12px}
+.sheet h2{margin:0;font-size:17px;flex:1}
+.seg{display:flex;gap:6px}.seg button{flex:1;justify-content:center}
+.sheet label{font-size:13px;color:var(--mu);display:block;margin-bottom:4px}
+.note{font-size:12.5px;color:var(--mu)}
+.bar{height:8px;border-radius:6px;background:var(--p2);overflow:hidden;border:1px solid var(--ln)}
+.bar i{display:block;height:100%;width:0;background:var(--ac);transition:width .3s}
+.bar.ind i{width:35%;animation:ind 1.1s ease-in-out infinite alternate}
+@keyframes ind{to{margin-left:65%}}
+.hide{display:none!important}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#252b3a;border:1px solid var(--ln);padding:8px 14px;border-radius:10px;z-index:40;opacity:0;pointer-events:none;transition:opacity .2s;max-width:88vw;font-size:13px}
+#toast.on{opacity:1}
+</style>
+</head>
+<body data-pane="chat">
+
+<header class="top">
+  <button class="ico" id="menu" data-ic="menu" aria-label="Chat history"></button>
+  <h1 id="title">CodeQueue Studio</h1>
+  <button id="eng"><span class="dot" id="engdot"></span><span id="englbl">AI Engine</span></button>
+</header>
+<nav class="tabs"><button data-pane="chat" class="on">Chat</button><button data-pane="view">Preview</button></nav>
+
+<main>
+  <section class="pane" id="chat">
+    <div id="msgs"></div>
+    <div class="comp">
+      <div class="atts" id="atts"></div>
+      <div class="row">
+        <button class="ico" id="plus" data-ic="plus" aria-label="Attach image or file"></button>
+        <textarea id="input" rows="1" placeholder="Describe the app, game or site to build"></textarea>
+        <button class="ico pri" id="send" data-ic="send" aria-label="Send"></button>
+      </div>
+      <input type="file" id="file" multiple hidden accept="image/*,text/*,.html,.htm,.css,.js,.jsx,.ts,.json,.md,.csv,.py,.xml,.svg">
+    </div>
+  </section>
+  <section class="pane" id="view" data-tab="preview">
+    <div class="sub">
+      <button data-tab="preview" class="on">Preview</button>
+      <button data-tab="code">Code</button>
+      <span class="sp"></span>
+      <button id="copy" data-ic="copy">Copy</button>
+      <button id="dl" data-ic="download">.html</button>
+    </div>
+    <iframe id="frame" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock" title="Live preview"></iframe>
+    <pre id="code"></pre>
+  </section>
+</main>
+
+<div id="scrim"></div>
+<aside id="side">
+  <header><b>Chats</b><button class="ico" id="sideClose" data-ic="x" aria-label="Close"></button></header>
+  <button class="pri new" id="newChat" data-ic="plus">New Chat</button>
+  <div id="list"></div>
+</aside>
+
+<div id="modal"><div class="sheet">
+  <div class="row" style="align-items:center"><h2>AI Engine</h2><button class="ico" id="mClose" data-ic="x" aria-label="Close"></button></div>
+  <div class="seg" id="modeSeg"><button data-mode="local">Offline (Local)</button><button data-mode="cloud">Cloud APIs</button></div>
+
+  <div id="pLocal">
+    <label for="path">Model file (GGUF)</label>
+    <div class="row"><input type="text" id="path" autocapitalize="off" autocomplete="off" spellcheck="false"><button id="browse">Browse</button></div>
+    <input type="file" id="gguf" hidden accept=".gguf,application/octet-stream">
+    <button class="pri" id="load" style="margin-top:10px;width:100%;justify-content:center">Load Model</button>
+    <div class="bar" id="bar" style="margin-top:10px"><i></i></div>
+    <div class="note" id="lstat" style="margin-top:6px">Not loaded. Context 2048, 4 threads.</div>
+    <div class="note" style="margin-top:6px">Android needs "All files access" for this app (Settings, Apps, CodeQueue Studio, Permissions) so the native engine can read /sdcard/Download. Browse uses the picked file's name inside /sdcard/Download; edit the path if it lives elsewhere.</div>
+  </div>
+
+  <div id="pCloud" class="hide">
+    <div class="seg" id="provSeg"><button data-p="gemini">Gemini</button><button data-p="groq">Groq</button><button data-p="openrouter">OpenRouter</button></div>
+    <label for="key" style="margin-top:10px">API key (stored on this device)</label>
+    <input type="password" id="key" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="model" style="margin-top:10px">Model</label>
+    <input type="text" id="model" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="note" id="provHint" style="margin-top:8px"></div>
+  </div>
+</div></div>
+<div id="toast"></div>
+
+<script src="bridge.js" onerror="console.warn('Native bridge missing: running in browser mode')"></script>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+
+/* ---------- constants ---------- */
+const ICONS = {
+  menu:'M4 6h16M4 12h16M4 18h16', plus:'M12 5v14M5 12h14', x:'M6 6l12 12M18 6L6 18',
+  send:'M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z', stop:'M7 7h10v10H7z',
+  edit:'M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z', trash:'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14',
+  copy:'M9 9h11v11H9zM5 15V5h10', download:'M12 3v12M7 10l5 5 5-5M5 21h14'
+};
+const PROV = {
+  gemini:{name:'Gemini', hint:'Free key: aistudio.google.com/apikey'},
+  groq:{name:'Groq', hint:'Free key: console.groq.com/keys. Images need a vision model.'},
+  openrouter:{name:'OpenRouter', hint:'Free key: openrouter.ai/keys. Models ending in :free cost nothing.'}
+};
+const SYSTEM = 'You are CodeQueue Studio, an expert front-end developer. Build the app, game or website the user describes as ONE complete, self-contained HTML file with inline CSS and JavaScript. Use no external libraries, images or fonts; draw graphics with CSS, SVG or canvas. Make it mobile-first, touch-friendly, responsive and polished. Reply with one short sentence, then the full file in a single ```html code block. When asked for changes, return the complete updated file, never a diff or fragment. /no_think';
+const DEF_CFG = {
+  mode:'local', provider:'gemini', path:'/sdcard/Download/Qwen3.5-4B-Q4_K_M.gguf',
+  keys:{gemini:'', groq:'', openrouter:''},
+  models:{gemini:'gemini-2.5-flash', groq:'llama-3.3-70b-versatile', openrouter:'meta-llama/llama-3.3-70b-instruct:free'}
+};
+const EMPTY_PAGE = '<body style="margin:0;height:100vh;display:grid;place-items:center;background:#0f1115;color:#8a92a6;font:15px system-ui">Your app appears here</body>';
+const STORAGE_SHIM = '<script>try{localStorage.getItem("x")}catch(e){var m={},s={getItem:function(k){return k in m?m[k]:null},setItem:function(k,v){m[k]=String(v)},removeItem:function(k){delete m[k]},clear:function(){m={}}};["localStorage","sessionStorage"].forEach(function(n){try{Object.defineProperty(window,n,{value:s})}catch(e){}})}<\/script>';
+
+/* ---------- storage & state ---------- */
+const load = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+const savedCfg = load('cq_cfg', {});
+const S = {
+  cfg:{...DEF_CFG, ...savedCfg, keys:{...DEF_CFG.keys, ...savedCfg.keys}, models:{...DEF_CFG.models, ...savedCfg.models}},
+  chats:load('cq_chats', []), cur:load('cq_cur', null),
+  llama:null, loading:false, busy:false, abort:null, atts:[]
+};
+const persist = () => {
+  try {
+    localStorage.setItem('cq_chats', JSON.stringify(S.chats, (k, v) => k === 'imgs' ? undefined : v));
+    localStorage.setItem('cq_cur', JSON.stringify(S.cur));
+  } catch { toast('Storage full: delete old chats'); }
+};
+const saveCfg = () => localStorage.setItem('cq_cfg', JSON.stringify(S.cfg));
+const chat = () => S.chats.find(c => c.id === S.cur);
+
+/* ---------- small helpers ---------- */
+const svg = n => `<svg class="i" viewBox="0 0 24 24"><path d="${ICONS[n]}"/></svg>`;
+const icons = root => (root || document).querySelectorAll('[data-ic]').forEach(b => { if (!b.querySelector('svg')) b.insertAdjacentHTML('afterbegin', svg(b.dataset.ic)); });
+const setIc = (b, n) => { b.querySelector('svg')?.remove(); b.dataset.ic = n; b.insertAdjacentHTML('afterbegin', svg(n)); };
+let toastT; const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); };
+const readURL = f => new Promise(r => { const x = new FileReader(); x.onload = () => r(x.result); x.readAsDataURL(f); });
+const shrink = src => new Promise(r => {
+  const i = new Image();
+  i.onload = () => { const k = Math.min(1, 1024 / Math.max(i.width, i.height)), c = document.createElement('canvas'); c.width = i.width * k; c.height = i.height * k; c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); r(c.toDataURL('image/jpeg', .8)); };
+  i.onerror = () => r(src); i.src = src;
+});
+
+function parseReply(raw) {
+  let t = raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim(), code = '';
+  const m = t.match(/```(?:html)?[ \t]*\n([\s\S]*?)(```|$)/i);
+  if (m) { code = m[1].trim(); t = t.replace(m[0], '').trim(); }
+  else { const h = t.search(/<!doctype html|<html[\s>]/i); if (h >= 0) { code = t.slice(h).trim(); t = t.slice(0, h).trim(); } }
+  return {text:t, code};
+}
+
+/* ---------- chats ---------- */
+function newChat() {
+  const c = {id:'c' + Date.now(), title:'New chat', messages:[], code:''};
+  S.chats.unshift(c); S.cur = c.id; persist(); renderAll(); setPane('chat'); closeSide();
+}
+function renameChat(c) { const n = prompt('Rename chat', c.title); if (n && n.trim()) { c.title = n.trim().slice(0, 60); persist(); renderAll(); } }
+function deleteChat(c) {
+  if (!confirm('Delete "' + c.title + '"?')) return;
+  S.chats = S.chats.filter(x => x.id !== c.id);
+  if (!S.chats.length) return newChat();
+  if (S.cur === c.id) S.cur = S.chats[0].id;
+  persist(); renderAll();
+}
+function renderChats() {
+  const l = $('#list'); l.textContent = '';
+  S.chats.forEach(c => {
+    const d = document.createElement('div');
+    d.className = 'ci' + (c.id === S.cur ? ' on' : '');
+    d.innerHTML = '<span class="t"></span><button class="ico" data-ic="edit" aria-label="Rename"></button><button class="ico" data-ic="trash" aria-label="Delete"></button>';
+    d.querySelector('.t').textContent = c.title;
+    const [ed, del] = d.querySelectorAll('button');
+    ed.onclick = e => { e.stopPropagation(); renameChat(c); };
+    del.onclick = e => { e.stopPropagation(); deleteChat(c); };
+    d.onclick = () => { S.cur = c.id; persist(); renderAll(); closeSide(); };
+    l.append(d);
+  });
+  icons(l);
+}
+
+/* ---------- messages ---------- */
+function paintAI(el, m, live) {
+  const {text, code} = parseReply(m.content);
+  el.textContent = '';
+  if (text) { const p = document.createElement('div'); p.textContent = text; el.append(p); }
+  if (code) {
+    const b = document.createElement('button'); b.className = 'chip';
+    b.textContent = `app.html - ${code.split('\n').length} lines${live ? ' - writing' : ''}`;
+    b.onclick = () => setPane('view'); el.append(b);
+  } else if (live && !text) el.textContent = 'Thinking...';
+  if (m.error) { const e = document.createElement('div'); e.className = 'er'; e.textContent = m.error; el.append(e); }
+}
+function renderMsgs() {
+  const box = $('#msgs'), c = chat(); box.textContent = ''; $('#title').textContent = c.title === 'New chat' ? 'CodeQueue Studio' : c.title;
+  if (!c.messages.length) {
+    box.innerHTML = '<div class="empty"><b>What should we build?</b>Describe an app, game or website. Attach a screenshot or code file with +, then keep refining it in this chat.</div>'; return;
+  }
+  c.messages.forEach((m, i) => {
+    const d = document.createElement('div'); d.className = 'm ' + (m.role === 'user' ? 'u' : 'a');
+    if (m.role === 'user') {
+      d.textContent = m.content;
+      if (m.files?.length) { const f = document.createElement('div'); f.className = 'f'; f.textContent = 'Attached: ' + m.files.join(', '); d.append(f); }
+    } else { paintAI(d, m, S.busy && i === c.messages.length - 1); d.dataset.last = i === c.messages.length - 1 ? '1' : ''; }
+    box.append(d);
+  });
+  box.scrollTop = box.scrollHeight;
+}
+
+/* ---------- preview ---------- */
+function renderPreview() {
+  const c = chat(); let code = c.code;
+  if (code) code = /<head[^>]*>/i.test(code) ? code.replace(/<head[^>]*>/i, m => m + STORAGE_SHIM) : STORAGE_SHIM + code;
+  $('#frame').srcdoc = code || EMPTY_PAGE;
+  $('#code').textContent = c.code || '';
+}
+function setPane(p) { document.body.dataset.pane = p; $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.pane === p)); }
+function setTab(t) { $('#view').dataset.tab = t; $$('.sub [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === t)); }
+async function copyCode() {
+  const c = chat().code; if (!c) return toast('Nothing to copy yet');
+  try { await navigator.clipboard.writeText(c); }
+  catch { const t = document.createElement('textarea'); t.value = c; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
+  toast('Code copied');
+}
+async function downloadCode() {
+  const c = chat(); if (!c.code) return toast('Nothing to download yet');
+  const name = (c.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app') + '.html';
+  if (window.CQ?.Filesystem) {
+    try { await CQ.Filesystem.writeFile({path:'CodeQueue/' + name, data:c.code, directory:'DOCUMENTS', encoding:'utf8', recursive:true}); return toast('Saved to Documents/CodeQueue/' + name); }
+    catch (e) { toast('Save failed: ' + e.message); }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([c.code], {type:'text/html'})); a.download = name; a.click();
+}
+
+/* ---------- engine: local (llama-cpp-capacitor) ---------- */
+function setLoad(pct, msg, err) {
+  const bar = $('#bar'); bar.classList.toggle('ind', S.loading && !pct);
+  bar.firstElementChild.style.width = S.loading && !pct ? '' : pct + '%';
+  if (msg) { const s = $('#lstat'); s.textContent = msg; s.style.color = err ? 'var(--er)' : ''; }
+  refreshEngine();
+}
+async function loadModel() {
+  if (S.llama || S.loading) return;
+  if (!window.CQ?.initLlama) throw new Error('Native llama engine not found. Use the installed APK, not a browser.');
+  S.loading = true; setLoad(0, 'Loading model, this can take a minute...');
+  try {
+    S.llama = await CQ.initLlama({model:S.cfg.path, n_ctx:2048, n_threads:4, n_gpu_layers:0, use_mlock:false},
+      p => { if (typeof p === 'number') setLoad(Math.round(p), 'Loading model ' + Math.round(p) + '%'); });
+    S.loading = false; setLoad(100, 'Model ready: ' + S.cfg.path.split('/').pop());
+  } catch (e) {
+    S.llama = null; S.loading = false;
+    setLoad(0, 'Load failed: ' + (e.message || e) + '. Check the path and the All files access permission.', true);
+    throw e;
+  }
+}
+async function runLocal(hist, onTok, signal) {
+  await loadModel();
+  const messages = [{role:'system', content:SYSTEM}, {role:'user', content:hist[0].text}];
+  const est = Math.ceil(messages.reduce((n, m) => n + m.content.length, 0) / 3) + 40;
+  signal.addEventListener('abort', () => S.llama.stopCompletion?.());
+  await S.llama.completion({messages, n_predict:Math.max(256, 2048 - est), temperature:0.6, top_p:0.9, stop:['<|im_end|>', '<|endoftext|>']}, d => d?.token && onTok(d.token));
+}
+
+/* ---------- engine: cloud ---------- */
+async function* sse(res) {
+  const rd = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+  for (;;) {
+    const {done, value} = await rd.read(); if (done) break;
+    buf += dec.decode(value, {stream:true}); let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (line.startsWith('data:')) { const d = line.slice(5).trim(); if (d && d !== '[DONE]') yield d; }
+    }
+  }
+}
+async function runCloud(hist, onTok, signal) {
+  const c = S.cfg, p = c.provider, key = c.keys[p], model = c.models[p];
+  if (!key) throw new Error('Add your ' + PROV[p].name + ' API key in AI Engine settings.');
+  const vision = p !== 'groq' || /scout|vision/.test(model);
+  let url, headers, body;
+  if (p === 'gemini') {
+    url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+    headers = {'x-goog-api-key':key};
+    body = {systemInstruction:{parts:[{text:SYSTEM}]}, contents:hist.map(m => ({role:m.role === 'user' ? 'user' : 'model',
+      parts:[{text:m.text}, ...(vision && m.imgs || []).map(d => ({inline_data:{mime_type:'image/jpeg', data:d.split(',')[1]}}))]}))};
+  } else {
+    url = p === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions';
+    headers = {Authorization:'Bearer ' + key};
+    body = {model, stream:true, messages:[{role:'system', content:SYSTEM}, ...hist.map(m => ({role:m.role,
+      content:vision && m.imgs?.length ? [{type:'text', text:m.text}, ...m.imgs.map(d => ({type:'image_url', image_url:{url:d}}))] : m.text}))]};
+  }
+  const res = await fetch(url, {method:'POST', signal, headers:{'Content-Type':'application/json', ...headers}, body:JSON.stringify(body)});
+  if (!res.ok) throw new Error(PROV[p].name + ' error ' + res.status + ': ' + (await res.text()).slice(0, 200));
+  for await (const d of sse(res)) {
+    try {
+      const j = JSON.parse(d);
+      const t = p === 'gemini' ? (j.candidates?.[0]?.content?.parts || []).map(x => x.text || '').join('') : j.choices?.[0]?.delta?.content;
+      if (t) onTok(t);
+    } catch {}
+  }
+}
+
+/* ---------- conversation → engine input ---------- */
+function buildHistory(c, local) {
+  const h = c.messages.slice(0, -1).filter(m => m.role === 'user' || m.content);
+  const u = h[h.length - 1];
+  if (local) {
+    // 2048-token window: send only the latest request plus the current code when it fits.
+    let t = '';
+    if (c.code && c.code.length <= 2200) t += 'Current app:\n```html\n' + c.code + '\n```\n\n';
+    else if (c.code) t += '(An earlier version exists but is too large for this model\'s memory. Build a fresh version that meets the request.)\n\n';
+    return [{role:'user', text:t + (u.ctx ? u.ctx.slice(0, 1200) + '\n\n' : '') + 'Request: ' + u.content}];
+  }
+  let lastA = -1; h.forEach((m, i) => { if (m.role === 'assistant') lastA = i; });
+  return h.map((m, i) => {
+    let text = m.content;
+    if (m.role === 'user' && m.ctx) text += '\n\n' + m.ctx;
+    if (m.role === 'assistant' && i !== lastA) { const r = parseReply(m.content); text = r.text + (r.code ? '\n[earlier app code omitted]' : ''); }
+    return {role:m.role, text:text || '(empty)', imgs:i === h.length - 1 ? m.imgs : null};
+  });
+}
+
+/* ---------- send ---------- */
+function setBusy(b) { S.busy = b; setIc($('#send'), b ? 'stop' : 'send'); }
+async function send() {
+  if (S.busy) return S.abort?.abort();
+  const inp = $('#input'), text = inp.value.trim();
+  if (!text && !S.atts.length) return;
+  const c = chat(), files = S.atts.filter(a => a.type === 'text'), imgs = S.atts.filter(a => a.type === 'img');
+  c.messages.push({role:'user', content:text || '(see attachment)', files:S.atts.map(a => a.name),
+    ctx:files.map(f => `File ${f.name}:\n\`\`\`\n${f.data}\n\`\`\``).join('\n\n'), imgs:imgs.map(i => i.data)});
+  if (c.messages.length === 1) c.title = (text || S.atts[0].name).slice(0, 40);
+  const ai = {role:'assistant', content:''}; c.messages.push(ai);
+  inp.value = ''; inp.style.height = ''; S.atts = []; renderAtts();
+  const hist = buildHistory(c, S.cfg.mode === 'local');
+  setBusy(true); S.abort = new AbortController(); renderMsgs(); renderChats();
+  const el = () => $('#msgs [data-last="1"]');
+  let lastPrev = 0;
+  const onTok = t => {
+    ai.content += t; const e = el(); if (e) { paintAI(e, ai, true); $('#msgs').scrollTop = $('#msgs').scrollHeight; }
+    if (Date.now() - lastPrev > 1500) { lastPrev = Date.now(); const {code} = parseReply(ai.content); if (code) { c.code = code; renderPreview(); } }
+  };
+  try { await (S.cfg.mode === 'local' ? runLocal : runCloud)(hist, onTok, S.abort.signal); }
+  catch (e) { if (e.name !== 'AbortError') ai.error = e.message || String(e); }
+  const {code} = parseReply(ai.content);
+  if (code) { c.code = code; renderPreview(); if (matchMedia('(max-width:899px)').matches && S.cur === c.id) setPane('view'); }
+  else if (!ai.error && !ai.content) ai.error = 'No response received.';
+  setBusy(false); persist(); if (S.cur === c.id) renderMsgs();
+}
+
+/* ---------- attachments ---------- */
+function renderAtts() {
+  const box = $('#atts'); box.textContent = '';
+  S.atts.forEach((a, i) => {
+    const d = document.createElement('div'); d.className = 'att';
+    d.innerHTML = '<span></span><button data-ic="x" aria-label="Remove"></button>';
+    d.firstChild.textContent = a.name; d.lastChild.onclick = () => { S.atts.splice(i, 1); renderAtts(); };
+    box.append(d);
+  });
+  icons(box);
+}
+
+/* ---------- settings modal ---------- */
+function refreshEngine() {
+  const c = S.cfg; let cls, lbl;
+  if (c.mode === 'local') { [cls, lbl] = S.loading ? ['wn', 'Local - loading'] : S.llama ? ['ok', 'Local - ready'] : ['er', 'Local - not loaded']; }
+  else { const has = !!c.keys[c.provider]; [cls, lbl] = [has ? 'ok' : 'wn', PROV[c.provider].name + (has ? '' : ' - no key')]; }
+  $('#engdot').className = 'dot ' + cls; $('#englbl').textContent = lbl;
+}
+function renderSettings() {
+  const c = S.cfg;
+  $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.mode === c.mode));
+  $('#pLocal').classList.toggle('hide', c.mode !== 'local'); $('#pCloud').classList.toggle('hide', c.mode !== 'cloud');
+  $('#path').value = c.path;
+  $$('#provSeg button').forEach(b => b.classList.toggle('on', b.dataset.p === c.provider));
+  $('#key').value = c.keys[c.provider]; $('#model').value = c.models[c.provider]; $('#provHint').textContent = PROV[c.provider].hint;
+  refreshEngine();
+}
+
+/* ---------- drawer ---------- */
+const closeSide = () => document.body.classList.remove('side');
+function renderAll() { renderChats(); renderMsgs(); renderPreview(); }
+
+/* ---------- wiring ---------- */
+$('#menu').onclick = () => document.body.classList.add('side');
+$('#sideClose').onclick = $('#scrim').onclick = closeSide;
+$('#newChat').onclick = newChat;
+$$('.tabs button').forEach(b => b.onclick = () => setPane(b.dataset.pane));
+$$('.sub [data-tab]').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+$('#copy').onclick = copyCode; $('#dl').onclick = downloadCode;
+$('#send').onclick = send;
+$('#plus').onclick = () => $('#file').click();
+$('#input').addEventListener('input', e => { e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 140) + 'px'; });
+$('#input').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
+$('#file').onchange = async e => {
+  for (const f of e.target.files) {
+    if (f.type.startsWith('image/')) S.atts.push({type:'img', name:f.name, data:await shrink(await readURL(f))});
+    else S.atts.push({type:'text', name:f.name, data:(await f.text()).slice(0, 8000)});
+  }
+  e.target.value = ''; renderAtts();
+};
+$('#eng').onclick = () => { renderSettings(); $('#modal').classList.add('on'); };
+$('#mClose').onclick = () => $('#modal').classList.remove('on');
+$('#modal').onclick = e => { if (e.target.id === 'modal') e.target.classList.remove('on'); };
+$$('#modeSeg button').forEach(b => b.onclick = () => { S.cfg.mode = b.dataset.mode; saveCfg(); renderSettings(); });
+$$('#provSeg button').forEach(b => b.onclick = () => { S.cfg.provider = b.dataset.p; saveCfg(); renderSettings(); });
+$('#key').oninput = e => { S.cfg.keys[S.cfg.provider] = e.target.value.trim(); saveCfg(); refreshEngine(); };
+$('#model').oninput = e => { S.cfg.models[S.cfg.provider] = e.target.value.trim(); saveCfg(); };
+$('#path').oninput = e => { S.cfg.path = e.target.value.trim(); saveCfg(); if (S.llama) { S.llama.release?.(); S.llama = null; setLoad(0, 'Path changed. Load the model again.'); } };
+$('#browse').onclick = () => $('#gguf').click();
+$('#gguf').onchange = e => { const f = e.target.files[0]; if (f) { $('#path').value = '/sdcard/Download/' + f.name; $('#path').dispatchEvent(new Event('input')); } e.target.value = ''; };
+$('#load').onclick = () => loadModel().catch(() => {});
+
+icons();
+if (!chat()) { S.chats.length ? S.cur = S.chats[0].id : null; }
+if (!chat()) newChat(); else renderAll();
+refreshEngine();
+</script>
+</body>
+</html>
