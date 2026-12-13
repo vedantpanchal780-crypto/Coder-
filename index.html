@@ -304,8 +304,16 @@ async function loadModel() {
   }
   S.loading = true; setLoad(0, 'Loading model, this can take a minute...');
   try {
-    S.llama = await CQ.initLlama({model:S.cfg.path, n_ctx:2048, n_threads:4, n_gpu_layers:0, use_mlock:false},
+    const ctx = await CQ.initLlama({model:S.cfg.path, n_ctx:2048, n_threads:4, n_gpu_layers:0, use_mlock:false},
       p => { if (typeof p === 'number') setLoad(Math.round(p), 'Loading model ' + Math.round(p) + '%'); });
+    // Some plugin builds leave chatTemplates undefined, which crashes completion(); define it so it never does.
+    if (ctx) {
+      try {
+        ctx.model = ctx.model || {};
+        ctx.model.chatTemplates = ctx.model.chatTemplates || {minja:false, llamaChat:false};
+      } catch {}
+    }
+    S.llama = ctx;
     S.loading = false; setLoad(100, 'Model ready: ' + S.cfg.path.split('/').pop());
   } catch (e) {
     S.llama = null; S.loading = false;
@@ -315,10 +323,11 @@ async function loadModel() {
 }
 async function runLocal(hist, onTok, signal) {
   await loadModel();
-  const messages = [{role:'system', content:SYSTEM}, {role:'user', content:hist[0].text}];
-  const est = Math.ceil(messages.reduce((n, m) => n + m.content.length, 0) / 3) + 40;
+  // Manual Qwen ChatML prompt: bypasses the plugin's chat-template (minja) path entirely.
+  const prompt = `<|im_start|>system\n${SYSTEM}<|im_end|>\n<|im_start|>user\n${hist[0].text}<|im_end|>\n<|im_start|>assistant\n`;
+  const est = Math.ceil(prompt.length / 3) + 40;
   signal.addEventListener('abort', () => S.llama.stopCompletion?.());
-  await S.llama.completion({messages, n_predict:Math.max(256, 2048 - est), temperature:0.6, top_p:0.9, stop:['<|im_end|>', '<|endoftext|>']}, d => d?.token && onTok(d.token));
+  await S.llama.completion({prompt, n_predict:Math.max(256, 2048 - est), temperature:0.6, top_p:0.9, stop:['<|im_end|>', '<|endoftext|>']}, d => d?.token && onTok(d.token));
 }
 
 /* ---------- engine: cloud ---------- */
