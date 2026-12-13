@@ -137,8 +137,9 @@ body.side #side{transform:none}
     <div class="row"><input type="text" id="path" autocapitalize="off" autocomplete="off" spellcheck="false"><button id="browse">Browse</button></div>
     <input type="file" id="gguf" hidden accept=".gguf,application/octet-stream">
     <label style="margin-top:10px">Max tokens per reply (n_predict)</label>
-    <div class="seg" id="npSeg"><button data-np="512">512</button><button data-np="1024">1024</button><button data-np="2048">2048</button></div>
-    <button class="pri" id="load" style="margin-top:10px;width:100%;justify-content:center">Load Model</button>
+    <div class="seg" id="npSeg"><button data-np="512">512 Fast</button><button data-np="1024">1024 Default</button><button data-np="max">Max</button></div>
+    <div class="note" style="margin-top:6px">Default 1024 fits a full game. Max uses all the room left in the 2048-token window (Cloud: 4096).</div>
+    <div class="row" style="margin-top:10px"><button class="pri" id="load" style="flex:1;justify-content:center">Load Model</button><button id="ping">Quick Ping (10 tokens)</button></div>
     <div class="bar" id="bar" style="margin-top:10px"><i></i></div>
     <div class="note" id="lstat" style="margin-top:6px">Not loaded. Context 2048, 4 threads.</div>
     <div class="note" style="margin-top:6px">Android needs "All files access" for this app (Settings, Apps, CodeQueue Studio, Permissions) so the native engine can read /sdcard/Download. Browse uses the picked file's name inside /sdcard/Download; edit the path if it lives elsewhere.</div>
@@ -178,7 +179,7 @@ const PROV = {
   groq:{name:'Groq', hint:'Free key: console.groq.com/keys. Images need a vision model.'},
   openrouter:{name:'OpenRouter', hint:'Free key: openrouter.ai/keys. Models ending in :free cost nothing.'}
 };
-const SYSTEM = 'You are CodeQueue Studio, an expert front-end developer. Build the app, game or website the user describes as ONE complete, self-contained HTML file with inline CSS and JavaScript. Use no external libraries, images or fonts; draw graphics with CSS, SVG or canvas. Make it mobile-first, touch-friendly, responsive and polished. Reply with one short sentence, then the full file in a single ```html code block. When asked for changes, return the complete updated file, never a diff or fragment. /no_think';
+const SYSTEM = 'You are an expert HTML5/CSS/JS coder. Output only complete, runnable single-file HTML code.';
 const DEF_CFG = {
   mode:'local', provider:'gemini', npredict:1024, path:'/sdcard/Download/Qwen3.5-4B-Q4_K_M.gguf',
   keys:{gemini:'', groq:'', openrouter:''},
@@ -193,8 +194,9 @@ const savedCfg = load('cq_cfg', {});
 const S = {
   cfg:{...DEF_CFG, ...savedCfg, keys:{...DEF_CFG.keys, ...savedCfg.keys}, models:{...DEF_CFG.models, ...savedCfg.models}},
   chats:load('cq_chats', []), cur:load('cq_cur', null),
-  llama:null, loading:false, busy:false, abort:null, atts:[]
+  llama:null, loadP:null, loading:false, busy:false, abort:null, atts:[]
 };
+if (![512, 1024, 'max'].includes(S.cfg.npredict)) S.cfg.npredict = S.cfg.npredict >= 2048 ? 'max' : 1024;
 const persist = () => {
   try {
     localStorage.setItem('cq_chats', JSON.stringify(S.chats, (k, v) => k === 'imgs' ? undefined : v));
@@ -288,6 +290,10 @@ function paintAI(el, m, live) {
     b.textContent = `app.html - ${code.split('\n').length} lines${live ? ' - writing' : ''}`;
     b.onclick = () => setPane('view'); el.append(b);
   } else if (live && !text) el.textContent = 'Thinking...';
+  if (m.incomplete && !live && !S.busy && chat()?.messages.at(-1) === m) {
+    const b = document.createElement('button'); b.className = 'chip pri'; b.style.marginLeft = '6px';
+    b.textContent = 'Continue Generating'; b.onclick = continueGen; el.append(b);
+  }
   if (m.warn) { const w = document.createElement('div'); w.className = 'wn'; w.textContent = m.warn; el.append(w); }
   if (m.error) { const e = document.createElement('div'); e.className = 'er'; e.textContent = m.error; el.append(e); }
 }
@@ -374,45 +380,75 @@ async function doLoad() {
     throw e;
   }
 }
-async function runLocal(hist, onTok, signal, ctl) {
-  if (!S.llama) setPill('Loading model...');
-  await loadModel();
-  // Manual Qwen ChatML prompt: bypasses the plugin's chat-template (minja) path entirely.
-  const prompt = `<|im_start|>system\n${SYSTEM}<|im_end|>\n<|im_start|>user\n${hist[0].text}<|im_end|>\n<|im_start|>assistant\n`;
-  const est = Math.ceil(prompt.length / 3) + 40;
-  const n_predict = Math.max(128, Math.min(S.cfg.npredict, 2048 - est));
-  log(`prompt: ${prompt.length} chars (~${est} tokens), n_predict ${n_predict} (selected ${S.cfg.npredict})`);
-  setPill('Reading prompt...');
-
-  // Tokens may arrive via the completion callback, a plugin event, or only in the final result.
-  // The first source to deliver a token wins, so nothing is counted twice.
-  let src = null; const seen = {cb:0, ev:0};
-  const take = (from, d) => {
-    if (seen[from] < 3) log(`raw ${from}: ${(JSON.stringify(d) || String(d)).slice(0, 140)}`);
+const localNPredict = promptChars => {
+  const room = Math.max(64, 2048 - (Math.ceil(promptChars / 3) + 16));
+  return S.cfg.npredict === 'max' ? room : Math.min(+S.cfg.npredict, room);
+};
+// Streams tokens from the callback, plugin events, or the final result; the first live source wins.
+async function llamaComplete(prompt, nPredict, onTok, getAcc) {
+  let src = null; const seen = {cb:0, ev:0}, keyed = {cb:false, ev:false};
+  const take = (from, d, name) => {
+    if (!keyed[from] && d && typeof d === 'object') { keyed[from] = true; log(`first ${from} payload${name ? ' (' + name + ')' : ''} keys: ` + Object.keys(d).join(', ')); }
+    if (seen[from] < 3) log(`raw ${from}${name ? ' ' + name : ''}: ` + (JSON.stringify(d) || String(d)).slice(0, 140));
     seen[from]++;
-    const t = typeof d === 'string' ? d : (d?.token ?? d?.data?.token ?? d?.text ?? d?.content);
+    let t = typeof d === 'string' ? d : (d?.token || d?.text || d?.content || d?.data?.token || '');
     if (typeof t !== 'string' || !t || (src && src !== from)) return;
-    if (!src) log('token source locked: ' + (from === 'cb' ? 'completion callback' : 'plugin event'));
-    src = from; onTok(t);
+    const acc = getAcc ? getAcc() : '';
+    if (acc.length >= 20 && t.length >= acc.length && t.startsWith(acc)) t = t.slice(acc.length); // snapshot-style payload
+    if (!t) return;
+    if (!src) { src = from; log('token source locked: ' + (from === 'cb' ? 'completion callback' : 'plugin event')); }
+    onTok(t);
   };
   const plug = window.Capacitor?.Plugins?.LlamaCppPro || window.Capacitor?.Plugins?.LlamaCpp;
   const handles = [];
   if (plug?.addListener) {
-    for (const n of ['token', '@LlamaCpp_onToken', 'onToken']) {
-      try { handles.push(await plug.addListener(n, d => take('ev', d))); }
+    for (const n of ['token', 'partialCompletion', 'completion', '@LlamaCpp_onToken', 'onToken']) {
+      try { handles.push(await plug.addListener(n, d => take('ev', d, n))); }
       catch (e) { log('addListener(' + n + ') failed: ' + (e.message || e)); }
     }
     log('plugin listeners registered: ' + handles.length);
   } else log('no addListener on plugin object; using completion callback only');
-
-  ctl.arm();
   try {
-    log('completion: called');
-    const r = await S.llama.completion({prompt, n_predict, temperature:0.4, top_p:0.9, stop:['<|im_end|>', '<|endoftext|>']}, d => take('cb', d));
-    log(`completion: returned (cb ${seen.cb}, event ${seen.ev}, text ${(r?.text ?? r?.content ?? '').length} chars)`);
-    ctl.final(r?.text ?? r?.content);
+    log('completion: called (emit_partial_completion true)');
+    const r = await S.llama.completion({prompt, n_predict:nPredict, temperature:0.3, top_p:0.9, emit_partial_completion:true, stop:['<|im_end|>', '<|endoftext|>']}, d => take('cb', d));
+    const full = r?.text ?? r?.content ?? '';
+    log(`completion: returned (cb ${seen.cb}, event ${seen.ev}, text ${full.length} chars)`);
+    const acc = getAcc ? getAcc() : '';
+    if (typeof full === 'string' && full.length > acc.length) {
+      if (full.startsWith(acc)) { log('final text fallback used'); onTok(full.slice(acc.length)); }
+      else log('final text differs from streamed text; kept streamed text');
+    }
+    return r;
   } catch (e) { log('completion ERROR: ' + (e.message || e)); throw e; }
   finally { handles.forEach(h => { try { h?.remove?.(); } catch {} }); }
+}
+async function runLocal(hist, onTok, signal, ctl) {
+  if (!S.llama) setPill('Loading model...');
+  await loadModel();
+  const h = hist[0];
+  // Manual Qwen ChatML prompt: bypasses the plugin's chat-template (minja) path entirely.
+  const prompt = `<|im_start|>system\n${SYSTEM}<|im_end|>\n<|im_start|>user\n${h.text}<|im_end|>\n<|im_start|>assistant\n${h.prefill || ''}`;
+  const n_predict = localNPredict(prompt.length);
+  log(`prompt: ${prompt.length} chars, n_predict ${n_predict} (setting ${S.cfg.npredict})${h.prefill ? ', continuing from ' + h.prefill.length + ' chars' : ''}`);
+  setPill('Reading prompt...');
+  ctl.arm();
+  await llamaComplete(prompt, n_predict, onTok, ctl.acc);
+}
+async function quickPing() {
+  if (S.busy) return toast('Wait for the current generation to finish');
+  const btn = $('#ping'), stat = $('#lstat'); btn.disabled = true;
+  try {
+    await loadModel();
+    const prompt = '<|im_start|>user\nSay OK<|im_end|>\n<|im_start|>assistant\n';
+    let out = '', n = 0, tf = 0; const t0 = Date.now();
+    stat.textContent = 'Ping running...'; stat.style.color = ''; log('ping: start (n_predict 10)');
+    await llamaComplete(prompt, 10, t => { if (!n) { tf = Date.now(); log('ping: first token after ' + ((tf - t0) / 1000).toFixed(1) + 's'); } n++; out += t; }, () => out);
+    const total = (Date.now() - t0) / 1000;
+    const speed = n ? (n / Math.max(0.1, (Date.now() - tf) / 1000)).toFixed(1) : '0';
+    const msg = n ? `Ping OK: ${n} tokens in ${total.toFixed(1)}s (first token ${((tf - t0) / 1000).toFixed(1)}s, ${speed} tok/s) reply ${JSON.stringify(out.trim())}` : `Ping returned 0 tokens after ${total.toFixed(1)}s`;
+    log('ping: ' + msg); stat.textContent = msg; stat.style.color = n ? '' : 'var(--er)';
+  } catch (e) { log('ping ERROR: ' + (e.message || e)); stat.textContent = 'Ping failed: ' + (e.message || e); stat.style.color = 'var(--er)'; }
+  btn.disabled = false;
 }
 
 /* ---------- engine: cloud ---------- */
@@ -430,17 +466,18 @@ async function* sse(res) {
 async function runCloud(hist, onTok, signal, ctl) {
   const c = S.cfg, p = c.provider, key = c.keys[p], model = c.models[p];
   if (!key) throw new Error('Add your ' + PROV[p].name + ' API key in AI Engine settings.');
+  const cloudMax = S.cfg.npredict === 'max' ? 4096 : +S.cfg.npredict;
   const vision = p !== 'groq' || /scout|vision/.test(model);
   let url, headers, body;
   if (p === 'gemini') {
     url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
     headers = {'x-goog-api-key':key};
-    body = {systemInstruction:{parts:[{text:SYSTEM}]}, contents:hist.map(m => ({role:m.role === 'user' ? 'user' : 'model',
+    body = {systemInstruction:{parts:[{text:SYSTEM}]}, generationConfig:{maxOutputTokens:cloudMax, temperature:0.3}, contents:hist.map(m => ({role:m.role === 'user' ? 'user' : 'model',
       parts:[{text:m.text}, ...(vision && m.imgs || []).map(d => ({inline_data:{mime_type:'image/jpeg', data:d.split(',')[1]}}))]}))};
   } else {
     url = p === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions';
     headers = {Authorization:'Bearer ' + key};
-    body = {model, stream:true, messages:[{role:'system', content:SYSTEM}, ...hist.map(m => ({role:m.role,
+    body = {model, stream:true, max_tokens:cloudMax, temperature:0.3, messages:[{role:'system', content:SYSTEM}, ...hist.map(m => ({role:m.role,
       content:vision && m.imgs?.length ? [{type:'text', text:m.text}, ...m.imgs.map(d => ({type:'image_url', image_url:{url:d}}))] : m.text}))]};
   }
   ctl?.arm(); log('cloud request: ' + PROV[p].name + ' / ' + model);
@@ -482,6 +519,15 @@ function stopGen() {
   S.abort?.abort();
   try { Promise.resolve(S.llama?.stopCompletion?.()).catch(e => log('stopCompletion error: ' + e.message)); } catch (e) { log('stopCompletion error: ' + e.message); }
 }
+const tailOf = (t, n) => t.length > n ? t.slice(-n) : t;
+// Appends a continuation to the existing text without repeating what the model echoed back.
+function joinCont(base, gen) {
+  let add = gen.replace(/^\s*```[a-z]*[ \t]*\n?/i, '');
+  for (let k = Math.min(300, base.length, add.length); k >= 20; k--) {
+    if (base.endsWith(add.slice(0, k))) { add = add.slice(k); break; }
+  }
+  return add;
+}
 async function send() {
   if (S.busy) return stopGen();
   const inp = $('#input'), text = inp.value.trim();
@@ -492,16 +538,34 @@ async function send() {
   if (c.messages.length === 1) c.title = (text || S.atts[0].name).slice(0, 40);
   const ai = {role:'assistant', content:''}; c.messages.push(ai);
   inp.value = ''; inp.style.height = ''; S.atts = []; renderAtts();
-  const local = S.cfg.mode === 'local';
-  const hist = buildHistory(c, local);
+  await generate(c, ai, {});
+}
+async function continueGen() {
+  const c = chat(), ai = c?.messages.at(-1);
+  if (S.busy || !ai || ai.role !== 'assistant' || !ai.content) return;
+  ai.incomplete = false; ai.error = ''; ai.content = ai.content.replace(/\s*```\s*$/, '');
+  log('continue generating requested');
+  await generate(c, ai, {cont:true});
+}
+async function generate(c, ai, opts) {
+  const local = S.cfg.mode === 'local', base = opts.cont ? ai.content : '';
+  let hist;
+  if (opts.cont) {
+    const {code} = parseReply(base), req = c.messages.at(-2)?.content || '';
+    hist = local
+      ? [{role:'user', text:'Continue this HTML file exactly where it stops. Request: ' + req, prefill:tailOf(code || base, 1200)}]
+      : [{role:'user', text:`Original request:\n${req}\n\nThe HTML file was cut off. Here is its end:\n\`\`\`\n${tailOf(code || base, 4000)}\n\`\`\`\nContinue from exactly where it stops. Output only the remaining code, no fences, no repetition.`}];
+  } else hist = buildHistory(c, local);
   setBusy(true); S.abort = new AbortController(); renderMsgs(); renderChats();
 
-  const t0 = Date.now(); let tokens = 0, tFirst = 0, finished = false, stopped = false, sawEnd = false, watch = null, lastUI = 0;
-  log(`send: engine ${local ? 'local' : S.cfg.provider}, request ${text.length} chars`);
+  const t0 = Date.now(); let gen = '', tokens = 0, tFirst = 0, finished = false, stopped = false, sawEnd = false, watch = null, lastUI = 0;
+  const sync = () => { ai.content = opts.cont ? base + joinCont(base, gen) : gen; };
+  log(`${opts.cont ? 'continue' : 'send'}: engine ${local ? 'local' : S.cfg.provider}, setting ${S.cfg.npredict}`);
   setPill(local ? 'Reading prompt...' : 'Connecting...');
 
   const refresh = force => {
     const now = Date.now(); if (!force && now - lastUI < 80) return; lastUI = now;
+    sync();
     const e = $('#msgs [data-last="1"]'); if (e) paintAI(e, ai, !finished);
     const box = $('#msgs'); box.scrollTop = box.scrollHeight;
     const {code} = parseReply(ai.content);
@@ -518,22 +582,18 @@ async function send() {
       log(`first token after ${((tFirst - t0) / 1000).toFixed(1)}s`);
       setPane('view'); setTab('code');
     }
-    tokens++; ai.content += t; refresh(!tokens || tokens === 1);
+    tokens++; gen += t; refresh(tokens === 1);
   };
   const ctl = {
+    acc: () => gen,
     arm() {
       clearTimeout(watch);
       watch = setTimeout(() => {
         if (tokens || finished) return;
-        ai.warn = 'No tokens after 20 s. Last plugin status: ' + lastStatus;
+        ai.warn = 'No tokens after 45 s. Last plugin status: ' + lastStatus;
         log('WATCHDOG: ' + ai.warn); setPill('No tokens yet...', 'wn');
         const e = $('#msgs [data-last="1"]'); if (e) paintAI(e, ai, true);
-      }, 20000);
-    },
-    final(t) {
-      if (typeof t !== 'string' || t.length <= ai.content.length) return;
-      log(`final text fallback used (${t.length} chars)`);
-      if (!tokens) onTok(t); else { ai.content = t; refresh(true); }
+      }, 45000);
     }
   };
   const aborted = new Promise((_, rej) => S.abort.signal.addEventListener('abort', () => rej(Object.assign(new Error('Stopped'), {name:'AbortError'})), {once:true}));
@@ -543,10 +603,11 @@ async function send() {
     if (e.name === 'AbortError') { stopped = true; log('generation stopped'); }
     else { ai.error = e.message || String(e); log('ERROR: ' + ai.error); }
   }
-  finished = true; clearTimeout(watch);
+  finished = true; clearTimeout(watch); sync();
   if (tokens) ai.warn = '';
 
   const {code} = parseReply(ai.content);
+  ai.incomplete = !!code && !/<\/html>/i.test(code);
   if (code) {
     c.code = code; renderPreview(); setTab('preview');
     if (matchMedia('(max-width:899px)').matches && S.cur === c.id) setPane('view');
@@ -555,8 +616,8 @@ async function send() {
   const secs = Math.round((Date.now() - t0) / 1000);
   if (ai.error) setPill('Failed after ' + secs + 's', 'er');
   else if (stopped) setPill(`Stopped after ${secs}s \u2022 ${tokens} tokens`, 'wn');
-  else setPill(`Done in ${secs}s \u2022 ${tokens} tokens`, 'ok');
-  log(`finished: ${secs}s, ${tokens} tokens, ${ai.content.length} chars${code ? ', code ' + code.length + ' chars' : ''}`);
+  else setPill(`Done in ${secs}s \u2022 ${tokens} tokens${ai.incomplete ? ' \u2022 unfinished' : ''}`, ai.incomplete ? 'wn' : 'ok');
+  log(`finished: ${secs}s, ${tokens} tokens, ${gen.length} chars${ai.incomplete ? ', INCOMPLETE (no </html>)' : ''}`);
   setBusy(false); persist(); if (S.cur === c.id) renderMsgs();
 }
 
@@ -584,7 +645,7 @@ function renderSettings() {
   $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.mode === c.mode));
   $('#pLocal').classList.toggle('hide', c.mode !== 'local'); $('#pCloud').classList.toggle('hide', c.mode !== 'cloud');
   $('#path').value = c.path;
-  $$('#npSeg button').forEach(b => b.classList.toggle('on', +b.dataset.np === c.npredict));
+  $$('#npSeg button').forEach(b => b.classList.toggle('on', b.dataset.np === String(c.npredict)));
   $$('#provSeg button').forEach(b => b.classList.toggle('on', b.dataset.p === c.provider));
   $('#key').value = c.keys[c.provider]; $('#model').value = c.models[c.provider]; $('#provHint').textContent = PROV[c.provider].hint;
   refreshEngine();
@@ -624,13 +685,14 @@ $('#path').oninput = e => { S.cfg.path = e.target.value.trim(); saveCfg(); if (S
 $('#browse').onclick = () => $('#gguf').click();
 $('#gguf').onchange = e => { const f = e.target.files[0]; if (f) { $('#path').value = '/sdcard/Download/' + f.name; $('#path').dispatchEvent(new Event('input')); } e.target.value = ''; };
 $('#load').onclick = () => loadModel().catch(() => {});
+$('#ping').onclick = quickPing;
 
 $('#logBtn').onclick = () => { $('#logModal').classList.add('on'); renderLogs(); };
 $('#logClose').onclick = () => $('#logModal').classList.remove('on');
 $('#logModal').onclick = e => { if (e.target.id === 'logModal') e.target.classList.remove('on'); };
 $('#logCopy').onclick = () => copyText(LOG.join('\n') || '(empty)', 'Log copied');
 $('#logClear').onclick = () => { LOG.length = 0; renderLogs(); };
-$$('#npSeg button').forEach(b => b.onclick = () => { S.cfg.npredict = +b.dataset.np; saveCfg(); renderSettings(); });
+$$('#npSeg button').forEach(b => b.onclick = () => { S.cfg.npredict = b.dataset.np === 'max' ? 'max' : +b.dataset.np; saveCfg(); renderSettings(); });
 
 icons();
 if (!chat()) { S.chats.length ? S.cur = S.chats[0].id : null; }
