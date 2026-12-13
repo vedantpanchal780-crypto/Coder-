@@ -43,15 +43,19 @@
     padding:10px 14px; background:var(--panel); border-bottom:1px solid var(--border);
     flex-shrink:0;
   }
-  .brand{display:flex; align-items:center; gap:8px; font-weight:600; letter-spacing:.2px;}
-  .brand .dot{width:9px; height:9px; border-radius:50%; background:var(--accent); box-shadow:0 0 8px var(--accent);}
-  .topbar-spacer{flex:1;}
+  .brand{display:flex; align-items:center; gap:8px; min-width:0; flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; letter-spacing:.2px;}
+  .brand-title{min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  .brand .dot{width:9px; height:9px; flex-shrink:0; border-radius:50%; background:var(--accent); box-shadow:0 0 8px var(--accent);}
+  .topbar-spacer{flex:1; min-width:0;}
+  .topbar > .btn, .topbar > .pill{flex-shrink:0;}
+  .sidebar-backdrop{display:none;}
   .pill{
     display:flex; align-items:center; gap:6px;
-    padding:5px 10px; border-radius:999px; background:var(--panel-2);
+    padding:5px 10px; border-radius:999px; background:var(--panel-2); white-space:nowrap; flex-shrink:0;
     border:1px solid var(--border); font-size:12px; color:var(--muted);
   }
   .pill .led{width:7px; height:7px; border-radius:50%; background:var(--faint);}
+  .pill #engineLabel{white-space:nowrap;}
   .pill.ready .led{background:var(--ok); box-shadow:0 0 6px var(--ok);}
   .pill.loading .led{background:var(--warn); animation:pulse 1s infinite;}
   .pill.error .led{background:var(--err);}
@@ -128,6 +132,16 @@
   .empty-state h2{color:var(--muted); font-weight:600; font-size:16px; margin-bottom:6px;}
 
   .composer{border-top:1px solid var(--border); padding:10px 12px; flex-shrink:0;}
+  .generation-progress{display:none; margin-bottom:8px; opacity:0; transition:opacity .3s ease;}
+  .generation-progress.active{display:block; opacity:1;}
+  .generation-progress.fading{opacity:0;}
+  .generation-progress-head{display:flex; align-items:center; gap:8px; margin-bottom:5px;}
+  .generation-progress-text{flex:1; min-width:0; color:var(--muted); font-size:11px; line-height:1.3;}
+  .progress-track{height:3px; overflow:hidden; border-radius:3px; background:var(--border);}
+  .progress-fill{width:0; height:100%; border-radius:inherit; background:var(--accent); transition:width .25s ease;}
+  .generation-progress.warming .progress-fill{width:15%; animation:progress-warmup 1.4s ease-in-out infinite alternate;}
+  .generation-progress.done .progress-fill{background:var(--ok);}
+  @keyframes progress-warmup{from{transform:translateX(-20%);}to{transform:translateX(20%);}}
   .composer-row{display:flex; align-items:flex-end; gap:8px; background:var(--panel-2); border:1px solid var(--border); border-radius:10px; padding:8px;}
   .composer textarea{
     flex:1; background:transparent; border:none; outline:none; color:var(--text); resize:none;
@@ -212,8 +226,14 @@
   .modal-pane.active{display:block;}
 
   @media (max-width: 820px){
-    .sidebar{position:fixed; top:48px; bottom:0; left:0; z-index:40; box-shadow:4px 0 20px rgba(0,0,0,.4);}
+    .topbar{gap:6px; padding:8px;}
+    .brand{font-size:1rem;}
+    .topbar-spacer{display:none;}
+    .pill{padding:5px 7px;}
+    .sidebar{position:fixed; top:48px; bottom:0; left:0; z-index:50; box-shadow:4px 0 20px rgba(0,0,0,.4);}
     .sidebar.collapsed{margin-left:-230px;}
+    .sidebar-backdrop{display:block; position:fixed; inset:48px 0 0; z-index:49; background:rgba(0,0,0,.58);}
+    .sidebar-backdrop[hidden]{display:none;}
     .right{position:fixed; top:48px; bottom:0; right:0; left:0; width:100%; z-index:35; display:none;}
     .right.mobile-open{display:flex;}
     .center{border-right:none;}
@@ -227,14 +247,14 @@
     <button class="btn ghost" id="sidebarToggle" title="Toggle chats">
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
     </button>
-    <div class="brand"><span class="dot"></span> CodeQueue Studio</div>
+    <div class="brand"><span class="dot"></span><span class="brand-title">CodeQueue Studio</span></div>
     <div class="topbar-spacer"></div>
     <button class="btn ghost" id="rightToggleMobile" title="Preview / Code">
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="14" y1="3" x2="14" y2="21"/></svg>
     </button>
     <button class="btn ghost" id="logsToggle">Logs</button>
     <button class="pill" id="enginePill" title="Open AI Engine settings">
-      <span class="led"></span><span id="engineLabel">Offline — not loaded</span>
+      <span class="led"></span><span id="engineLabel">Offline</span>
     </button>
   </div>
 
@@ -247,6 +267,7 @@
       <div class="chat-list" id="chatList"></div>
       <div class="sidebar-foot">CodeQueue Studio · offline-first</div>
     </div>
+    <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
 
     <div class="center">
       <div class="center-head">
@@ -262,6 +283,12 @@
       </div>
 
       <div class="composer">
+        <div class="generation-progress" id="generationProgress" aria-live="polite">
+          <div class="generation-progress-head">
+            <span class="generation-progress-text" id="generationProgressText"></span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" id="generationProgressFill"></div></div>
+        </div>
         <div class="composer-row">
           <textarea id="promptInput" rows="1" placeholder="Describe the app or paste a change request… (Shift+Enter for newline)"></textarea>
           <button class="btn primary" id="sendBtn">Send</button>
@@ -526,7 +553,7 @@ const llamaModuleReady = (async () => {
       row.querySelector('.title').onclick = () => {
         state.activeChatId = chat.id;
         saveStore(); renderChatList(); renderMessages(); renderCode(); renderPreview();
-        if (window.innerWidth <= 820) $('#sidebar').classList.add('collapsed');
+        if (window.innerWidth <= 820) setSidebarOpen(false);
       };
       row.querySelector('[data-act="rename"]').onclick = (e) => {
         e.stopPropagation();
@@ -590,7 +617,18 @@ const llamaModuleReady = (async () => {
   /* ============================================================
      Sidebar / panel toggles
   ============================================================ */
-  $('#sidebarToggle').onclick = () => $('#sidebar').classList.toggle('collapsed');
+  const sidebar = $('#sidebar');
+  const sidebarBackdrop = $('#sidebarBackdrop');
+  function setSidebarOpen(open){
+    sidebar.classList.toggle('collapsed', !open);
+    sidebarBackdrop.hidden = !open || window.innerWidth > 820;
+  }
+  $('#sidebarToggle').onclick = () => setSidebarOpen(sidebar.classList.contains('collapsed'));
+  sidebarBackdrop.onclick = () => setSidebarOpen(false);
+  setSidebarOpen(!sidebar.classList.contains('collapsed'));
+  window.addEventListener('resize', () => {
+    sidebarBackdrop.hidden = sidebar.classList.contains('collapsed') || window.innerWidth > 820;
+  });
   $('#rightToggleMobile').onclick = () => $('#rightPanel').classList.toggle('mobile-open');
   $$('.tab').forEach(tab => {
     tab.onclick = () => {
@@ -666,6 +704,12 @@ const llamaModuleReady = (async () => {
   let streamTokenCount = 0;
   let onLiveToken = null;
   let activeContextId = null;
+  let codeFlushTimer = null;
+  let progressTimer = null;
+  let progressHideTimer = null;
+  let progressStartTime = 0;
+  let progressTokenCount = 0;
+  let progressMaxTokens = 1024;
 
   /* Repetition-loop guard: looks at the tail of the buffer for a short
      chunk that has just repeated several times in a row. Native
@@ -697,7 +741,8 @@ const llamaModuleReady = (async () => {
     try {
       await plugin.addListener('@LlamaCpp_onToken', (data) => {
         if (data && data.contextId !== activeContextId) return;
-        const chunk = tokenText(data && (data.tokenResult || data));
+        const payload = data && (data.tokenResult || data);
+        const chunk = typeof payload === 'string' ? payload : (payload?.token ?? payload?.text ?? payload?.content ?? payload?.delta ?? '');
         if (chunk && onLiveToken) {
           setTimeout(() => {
             if (!completionCallbackSeen && onLiveToken) onLiveToken(chunk);
@@ -708,12 +753,6 @@ const llamaModuleReady = (async () => {
     } catch(e) {
       log('Native token event listener unavailable: ' + e.message, 'warn');
     }
-  }
-
-  function tokenText(data){
-    if (typeof data === 'string') return data;
-    if (!data || typeof data !== 'object') return '';
-    return data.token || data.text || data.content || data.completion || '';
   }
 
   async function loadLocalModel(){
@@ -727,7 +766,7 @@ const llamaModuleReady = (async () => {
     const plugin = getLlamaPlugin();
     if (typeof initLlama !== 'function') {
       log('initLlama is not available from llama-cpp-pro.', 'err');
-      setEngineStatus('Offline — plugin missing', 'error');
+      setEngineStatus('Unavailable', 'error');
       return;
     }
     const modelPath = $('#modelPath').value.trim();
@@ -750,7 +789,7 @@ const llamaModuleReady = (async () => {
       log('Model loaded successfully.', 'ok');
     } catch(e){
       state.engine.status = 'error';
-      setEngineStatus('Offline — load failed', 'error');
+      setEngineStatus('Load failed', 'error');
       log('Load failed: ' + (e && e.message ? e.message : JSON.stringify(e)), 'err');
     }
   }
@@ -819,6 +858,7 @@ const llamaModuleReady = (async () => {
     streamBuffer = continueMode ? activeChat().lastHtml : '';
     streamTokenCount = 0;
     streamStartTime = performance.now();
+    progressTokenCount = 0;
     assistantBubble.textContent = streamBuffer;
     completionCallbackSeen = false;
     let loopStopped = false;
@@ -828,10 +868,7 @@ const llamaModuleReady = (async () => {
       if (fromCompletion) completionCallbackSeen = true;
       streamBuffer += chunk;
       streamTokenCount++;
-      assistantBubble.textContent = streamBuffer;
-      updateSpeed();
-      liveUpdateCodeAndPreview(streamBuffer);
-      $('#messages').scrollTop = $('#messages').scrollHeight;
+      progressTokenCount = streamTokenCount;
       if (streamTokenCount % 20 === 0 && detectRepetitionLoop(streamBuffer)) {
         loopStopped = true;
         log('Repetition loop detected — stopping generation early (' + streamTokenCount + ' tokens in).', 'warn');
@@ -840,6 +877,12 @@ const llamaModuleReady = (async () => {
     };
 
     try {
+      codeFlushTimer = setInterval(() => {
+        assistantBubble.textContent = streamBuffer;
+        liveUpdateCodeAndPreview(streamBuffer);
+        $('#messages').scrollTop = $('#messages').scrollHeight;
+        updateSpeed();
+      }, 500);
       const result = await state.engine.ctx.completion({
         prompt: prompt,
         n_predict: maxTokens,
@@ -849,14 +892,22 @@ const llamaModuleReady = (async () => {
         emit_partial_completion: true,
         stop: ['<|im_end|>', '<|endoftext|>']
       }, (data) => {
-        const chunk = tokenText(data);
+        const chunk = typeof data === 'string' ? data : (data?.token ?? data?.text ?? data?.content ?? data?.delta ?? '');
         if (chunk) onLiveToken(chunk, true);
       });
-      if ((!streamBuffer || streamBuffer.length === 0) && result && result.text) {
-        streamBuffer = result.text;
-        assistantBubble.textContent = streamBuffer;
+      if (result && result.text && streamTokenCount === 0) {
+        const finalTokens = Math.max(1, Math.round(result.text.length / 4));
+        streamTokenCount = finalTokens;
+        progressTokenCount = finalTokens;
+        streamBuffer = continueMode ? streamBuffer + result.text : result.text;
+        updateSpeed();
       }
     } finally {
+      if (codeFlushTimer) clearInterval(codeFlushTimer);
+      codeFlushTimer = null;
+      assistantBubble.textContent = streamBuffer;
+      liveUpdateCodeAndPreview(streamBuffer);
+      updateSpeed();
       onLiveToken = null;
     }
     if (loopStopped) {
@@ -870,6 +921,59 @@ const llamaModuleReady = (async () => {
     const speed = elapsed > 0 ? (streamTokenCount / elapsed) : 0;
     $('#tokSpeed').textContent = speed.toFixed(1);
     $('#tokCount').textContent = streamTokenCount;
+  }
+
+  function elapsedSeconds(){
+    return ((performance.now() - progressStartTime) / 1000).toFixed(1);
+  }
+  function updateGenerationProgress(){
+    const elapsed = elapsedSeconds();
+    const progress = $('#generationProgress');
+    const fill = $('#generationProgressFill');
+    if (progressTokenCount === 0) {
+      progress.classList.add('warming');
+      fill.style.width = '15%';
+      $('#generationProgressText').textContent = 'Reading prompt & warming up... (' + elapsed + 's)';
+      return;
+    }
+    progress.classList.remove('warming');
+    const pct = Math.min(98, Math.round((progressTokenCount / progressMaxTokens) * 100));
+    fill.style.width = pct + '%';
+    $('#generationProgressText').textContent =
+      'Generating... ' + pct + '% (' + progressTokenCount + '/' + progressMaxTokens + ' tok • ' + elapsed + 's)';
+  }
+  function startGenerationProgress(maxTokens){
+    if (progressTimer) clearInterval(progressTimer);
+    if (progressHideTimer) clearTimeout(progressHideTimer);
+    progressStartTime = performance.now();
+    progressTokenCount = 0;
+    progressMaxTokens = maxTokens;
+    const progress = $('#generationProgress');
+    progress.classList.add('active', 'warming');
+    progress.classList.remove('done', 'fading');
+    $('#generationProgressFill').style.width = '15%';
+    updateGenerationProgress();
+    progressTimer = setInterval(updateGenerationProgress, 1000);
+  }
+  function finishGenerationProgress(success){
+    if (progressTimer) clearInterval(progressTimer);
+    progressTimer = null;
+    const progress = $('#generationProgress');
+    if (!success) {
+      progress.classList.remove('active', 'warming');
+      return;
+    }
+    progress.classList.remove('warming');
+    progress.classList.add('done');
+    $('#generationProgressFill').style.width = '100%';
+    $('#generationProgressText').textContent = 'Done in ' + elapsedSeconds() + 's';
+    progressHideTimer = setTimeout(() => {
+      progress.classList.add('fading');
+      progressHideTimer = setTimeout(() => {
+        progress.classList.remove('active', 'done', 'fading');
+        progressHideTimer = null;
+      }, 300);
+    }, 3000);
   }
 
   /* ============================================================
@@ -914,6 +1018,7 @@ const llamaModuleReady = (async () => {
     const approxTokens = Math.max(1, Math.round(text.length / 4));
     $('#tokSpeed').textContent = (approxTokens / Math.max(elapsed, 0.01)).toFixed(1);
     $('#tokCount').textContent = approxTokens;
+    progressTokenCount = approxTokens;
     assistantBubble.textContent = text;
     liveUpdateCodeAndPreview(text);
     return text;
@@ -1025,6 +1130,9 @@ const llamaModuleReady = (async () => {
 
     state.generating = true;
     $('#sendBtn').disabled = true;
+    const selectedTokens = $('#maxTokens').value;
+    const maxTokens = selectedTokens === 'max' ? 1024 : (parseInt(selectedTokens, 10) || 1024);
+    startGenerationProgress(maxTokens);
     setEngineStatus(state.engine.mode === 'offline' ? 'Generating (local)…' : 'Generating (cloud)…', 'loading');
 
     try {
@@ -1038,10 +1146,12 @@ const llamaModuleReady = (async () => {
       liveUpdateCodeAndPreview(chat.lastHtml || output);
       renderPreview();
       renderFiles();
-      setEngineStatus(state.engine.mode === 'offline' ? (state.engine.ctx ? 'Offline — ready' : 'Offline — not loaded') : 'Cloud — ready',
+      finishGenerationProgress(true);
+      setEngineStatus(state.engine.mode === 'offline' ? (state.engine.ctx ? 'Local Ready' : 'Offline') : 'Cloud Ready',
                        state.engine.mode === 'offline' ? (state.engine.ctx ? 'ready' : '') : 'ready');
       log('Generation complete (' + (chat.lastHtml ? chat.lastHtml.length : 0) + ' chars).', 'ok');
     } catch(e){
+      finishGenerationProgress(false);
       placeholderMsg.content = 'Error: ' + (e && e.message ? e.message : String(e));
       bubble.textContent = placeholderMsg.content;
       bubble.style.color = 'var(--err)';
