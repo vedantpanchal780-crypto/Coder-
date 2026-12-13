@@ -4,7 +4,7 @@
   "private": true,
   "description": "CodeQueue Studio: offline-first AI coder for single-file HTML apps, games and websites.",
   "scripts": {
-    "build:web": "mkdir -p www && cp index.html www/index.html && echo \"import {initLlama} from 'llama-cpp-capacitor'; import {Filesystem} from '@capacitor/filesystem'; window.CQ = {initLlama, Filesystem};\" | esbuild --bundle --format=iife --minify --resolve-dir=. --outfile=www/bridge.js",
+    "build:web": "mkdir -p www && cp index.html www/index.html && echo \"import {initLlama} from 'llama-cpp-capacitor'; import {Filesystem} from '@capacitor/filesystem'; window.CQ = {initLlama, Filesystem};\" | esbuild --bundle --format=iife --minify --outfile=www/bridge.js",
     "android:sync": "npm run build:web && cap sync android"
   },
   "dependencies": {
