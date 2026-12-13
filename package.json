@@ -4,6 +4,7 @@
   "description": "Offline-first AI coding app (local GGUF model via llama-cpp-pro + optional cloud API keys)",
   "private": true,
   "scripts": {
+    "build:web": "echo \"No build step needed — www/index.html is already static, ready-to-ship HTML.\"",
     "sync": "cap sync android",
     "open:android": "cap open android",
     "build:apk:debug": "cd android && ./gradlew assembleDebug",
