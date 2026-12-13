@@ -18,12 +18,12 @@ button.ico{width:40px;padding:0;justify-content:center;flex:none}
 svg.i{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .top{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--ln)}
 .top h1{flex:1;margin:0;font-size:16px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#eng{font-size:13px;max-width:58%;white-space:nowrap}
+#eng{font-size:13px;max-width:46%;white-space:nowrap}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--mu);flex:none}
 .dot.ok{background:var(--ok)}.dot.wn{background:var(--wn)}.dot.er{background:var(--er)}
 .tabs,.sub{display:flex;gap:6px;padding:8px 10px;border-bottom:1px solid var(--ln);align-items:center}
 .tabs button{flex:1;justify-content:center}
-.on{background:#222a3c!important;border-color:var(--ac)!important;color:var(--ac)}
+button.on{background:#222a3c!important;border-color:var(--ac)!important;color:var(--ac)}
 .sp{flex:1}
 main{flex:1;min-height:0;display:flex}
 .pane{flex:1;min-width:0;display:none;flex-direction:column}
@@ -60,8 +60,8 @@ body.side #side{transform:none}
 .ci.on{background:#1b2336;border-color:#2a3b5e}
 .ci .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ci button{border:0;background:none;color:var(--mu)}
-#modal{position:fixed;inset:0;z-index:30;background:#000a;display:none;align-items:flex-end;justify-content:center}
-#modal.on{display:flex}
+#modal,#logModal{position:fixed;inset:0;z-index:30;background:#000a;display:none;align-items:flex-end;justify-content:center}
+#modal.on,#logModal.on{display:flex}
 .sheet{width:100%;max-width:520px;max-height:92dvh;overflow:auto;background:var(--p);border:1px solid var(--ln);border-radius:18px 18px 0 0;padding:16px;display:flex;flex-direction:column;gap:12px}
 .sheet h2{margin:0;font-size:17px;flex:1}
 .seg{display:flex;gap:6px}.seg button{flex:1;justify-content:center}
@@ -74,6 +74,13 @@ body.side #side{transform:none}
 .hide{display:none!important}
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#252b3a;border:1px solid var(--ln);padding:8px 14px;border-radius:10px;z-index:40;opacity:0;pointer-events:none;transition:opacity .2s;max-width:88vw;font-size:13px}
 #toast.on{opacity:1}
+.pill{display:none;width:fit-content;max-width:100%;margin:0 0 6px;padding:4px 10px;border-radius:999px;border:1px solid var(--ln);background:var(--p2);font-size:12.5px;color:var(--mu)}
+.pill.show{display:block}.pill.ok{color:var(--ok)}.pill.wn{color:var(--wn)}.pill.er{color:var(--er)}
+#view .pill{margin:6px 10px 0}
+.m .wn{color:var(--wn);margin-top:6px;font-size:13.5px}
+.caret{display:inline-block;width:7px;height:1.1em;margin-left:1px;background:var(--ac);vertical-align:text-bottom;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+#logs{margin:0;max-height:55dvh;overflow:auto;padding:10px;background:var(--bg);border:1px solid var(--ln);border-radius:10px;font:11.5px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all;color:#c9d1e3}
 </style>
 </head>
 <body data-pane="chat">
@@ -81,6 +88,7 @@ body.side #side{transform:none}
 <header class="top">
   <button class="ico" id="menu" data-ic="menu" aria-label="Chat history"></button>
   <h1 id="title">CodeQueue Studio</h1>
+  <button id="logBtn">Logs</button>
   <button id="eng"><span class="dot" id="engdot"></span><span id="englbl">AI Engine</span></button>
 </header>
 <nav class="tabs"><button data-pane="chat" class="on">Chat</button><button data-pane="view">Preview</button></nav>
@@ -89,6 +97,7 @@ body.side #side{transform:none}
   <section class="pane" id="chat">
     <div id="msgs"></div>
     <div class="comp">
+      <div class="pill"></div>
       <div class="atts" id="atts"></div>
       <div class="row">
         <button class="ico" id="plus" data-ic="plus" aria-label="Attach image or file"></button>
@@ -106,6 +115,7 @@ body.side #side{transform:none}
       <button id="copy" data-ic="copy">Copy</button>
       <button id="dl" data-ic="download">.html</button>
     </div>
+    <div class="pill"></div>
     <iframe id="frame" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock" title="Live preview"></iframe>
     <pre id="code"></pre>
   </section>
@@ -126,6 +136,8 @@ body.side #side{transform:none}
     <label for="path">Model file (GGUF)</label>
     <div class="row"><input type="text" id="path" autocapitalize="off" autocomplete="off" spellcheck="false"><button id="browse">Browse</button></div>
     <input type="file" id="gguf" hidden accept=".gguf,application/octet-stream">
+    <label style="margin-top:10px">Max tokens per reply (n_predict)</label>
+    <div class="seg" id="npSeg"><button data-np="512">512</button><button data-np="1024">1024</button><button data-np="2048">2048</button></div>
     <button class="pri" id="load" style="margin-top:10px;width:100%;justify-content:center">Load Model</button>
     <div class="bar" id="bar" style="margin-top:10px"><i></i></div>
     <div class="note" id="lstat" style="margin-top:6px">Not loaded. Context 2048, 4 threads.</div>
@@ -140,6 +152,11 @@ body.side #side{transform:none}
     <input type="text" id="model" autocomplete="off" autocapitalize="off" spellcheck="false">
     <div class="note" id="provHint" style="margin-top:8px"></div>
   </div>
+</div></div>
+<div id="logModal"><div class="sheet">
+  <div class="row" style="align-items:center"><h2>Debug console</h2><button class="ico" id="logClose" data-ic="x" aria-label="Close"></button></div>
+  <div class="row"><button class="pri" id="logCopy" data-ic="copy" style="flex:1;justify-content:center">Copy Log</button><button id="logClear">Clear</button></div>
+  <pre id="logs"></pre>
 </div></div>
 <div id="toast"></div>
 
@@ -163,7 +180,7 @@ const PROV = {
 };
 const SYSTEM = 'You are CodeQueue Studio, an expert front-end developer. Build the app, game or website the user describes as ONE complete, self-contained HTML file with inline CSS and JavaScript. Use no external libraries, images or fonts; draw graphics with CSS, SVG or canvas. Make it mobile-first, touch-friendly, responsive and polished. Reply with one short sentence, then the full file in a single ```html code block. When asked for changes, return the complete updated file, never a diff or fragment. /no_think';
 const DEF_CFG = {
-  mode:'local', provider:'gemini', path:'/sdcard/Download/Qwen3.5-4B-Q4_K_M.gguf',
+  mode:'local', provider:'gemini', npredict:1024, path:'/sdcard/Download/Qwen3.5-4B-Q4_K_M.gguf',
   keys:{gemini:'', groq:'', openrouter:''},
   models:{gemini:'gemini-2.5-flash', groq:'llama-3.3-70b-versatile', openrouter:'meta-llama/llama-3.3-70b-instruct:free'}
 };
@@ -198,6 +215,31 @@ const shrink = src => new Promise(r => {
   i.onload = () => { const k = Math.min(1, 1024 / Math.max(i.width, i.height)), c = document.createElement('canvas'); c.width = i.width * k; c.height = i.height * k; c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); r(c.toDataURL('image/jpeg', .8)); };
   i.onerror = () => r(src); i.src = src;
 });
+
+const LOG = []; let lastStatus = 'idle';
+function log(msg) {
+  const d = new Date();
+  LOG.push(d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0') + '  ' + msg);
+  if (LOG.length > 600) LOG.shift();
+  lastStatus = msg; renderLogs();
+}
+function renderLogs() {
+  if (!$('#logModal').classList.contains('on')) return;
+  const pre = $('#logs'); pre.textContent = LOG.join('\n') || '(no events yet)'; pre.scrollTop = pre.scrollHeight;
+}
+window.addEventListener('error', e => log('JS error: ' + e.message));
+window.addEventListener('unhandledrejection', e => log('Unhandled rejection: ' + (e.reason?.message || e.reason)));
+function setPill(text, cls) { $$('.pill').forEach(p => { p.textContent = text; p.className = 'pill show ' + (cls || ''); }); }
+function paintCode(text, live) {
+  const c = $('#code'); c.textContent = text;
+  if (live) { const s = document.createElement('span'); s.className = 'caret'; c.append(s); }
+  c.scrollTop = c.scrollHeight;
+}
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
+  toast(msg);
+}
 
 function parseReply(raw) {
   let t = raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim(), code = '';
@@ -246,6 +288,7 @@ function paintAI(el, m, live) {
     b.textContent = `app.html - ${code.split('\n').length} lines${live ? ' - writing' : ''}`;
     b.onclick = () => setPane('view'); el.append(b);
   } else if (live && !text) el.textContent = 'Thinking...';
+  if (m.warn) { const w = document.createElement('div'); w.className = 'wn'; w.textContent = m.warn; el.append(w); }
   if (m.error) { const e = document.createElement('div'); e.className = 'er'; e.textContent = m.error; el.append(e); }
 }
 function renderMsgs() {
@@ -275,9 +318,7 @@ function setPane(p) { document.body.dataset.pane = p; $$('.tabs button').forEach
 function setTab(t) { $('#view').dataset.tab = t; $$('.sub [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === t)); }
 async function copyCode() {
   const c = chat().code; if (!c) return toast('Nothing to copy yet');
-  try { await navigator.clipboard.writeText(c); }
-  catch { const t = document.createElement('textarea'); t.value = c; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
-  toast('Code copied');
+  copyText(c, 'Code copied');
 }
 async function downloadCode() {
   const c = chat(); if (!c.code) return toast('Nothing to download yet');
@@ -296,38 +337,82 @@ function setLoad(pct, msg, err) {
   if (msg) { const s = $('#lstat'); s.textContent = msg; s.style.color = err ? 'var(--er)' : ''; }
   refreshEngine();
 }
-async function loadModel() {
-  if (S.llama || S.loading) return;
+function loadModel() {
+  if (S.llama) return Promise.resolve();
+  return S.loadP || (S.loadP = doLoad().finally(() => { S.loadP = null; }));
+}
+async function doLoad() {
   if (!window.CQ?.initLlama) {
     const native = window.Capacitor?.Plugins?.LlamaCppPro || window.Capacitor?.Plugins?.LlamaCpp;
-    throw new Error(native ? 'Native engine is installed but bridge.js did not load. Rebuild the APK.' : 'Native llama-cpp-pro engine not found. Use the installed APK, not a browser.');
+    const msg = native ? 'Native engine is installed but bridge.js did not load. Rebuild the APK.' : 'Native llama-cpp-pro engine not found. Use the installed APK, not a browser.';
+    log('initLlama unavailable: ' + msg); throw new Error(msg);
   }
   S.loading = true; setLoad(0, 'Loading model, this can take a minute...');
+  const t0 = Date.now(); let bucket = -1;
+  log('initLlama: start ' + S.cfg.path + ' (n_ctx 2048, n_threads 4)');
   try {
     const ctx = await CQ.initLlama({model:S.cfg.path, n_ctx:2048, n_threads:4, n_gpu_layers:0, use_mlock:false},
-      p => { if (typeof p === 'number') setLoad(Math.round(p), 'Loading model ' + Math.round(p) + '%'); });
+      p => {
+        if (typeof p !== 'number') return;
+        const b = Math.floor(p / 25); if (b !== bucket) { bucket = b; log('initLlama progress ' + Math.round(p) + '%'); }
+        setLoad(Math.round(p), 'Loading model ' + Math.round(p) + '%');
+      });
     // Some plugin builds leave chatTemplates undefined, which crashes completion(); define it so it never does.
     if (ctx) {
       try {
         ctx.model = ctx.model || {};
         ctx.model.chatTemplates = ctx.model.chatTemplates || {minja:false, llamaChat:false};
-      } catch {}
+      } catch (e) { log('chatTemplates guard failed: ' + e.message); }
     }
-    S.llama = ctx;
-    S.loading = false; setLoad(100, 'Model ready: ' + S.cfg.path.split('/').pop());
+    S.llama = ctx; S.loading = false;
+    log('initLlama: ok in ' + ((Date.now() - t0) / 1000).toFixed(1) + 's');
+    setLoad(100, 'Model ready: ' + S.cfg.path.split('/').pop());
   } catch (e) {
     S.llama = null; S.loading = false;
+    log('initLlama ERROR: ' + (e.message || e));
     setLoad(0, 'Load failed: ' + (e.message || e) + '. Check the path and the All files access permission.', true);
     throw e;
   }
 }
-async function runLocal(hist, onTok, signal) {
+async function runLocal(hist, onTok, signal, ctl) {
+  if (!S.llama) setPill('Loading model...');
   await loadModel();
   // Manual Qwen ChatML prompt: bypasses the plugin's chat-template (minja) path entirely.
   const prompt = `<|im_start|>system\n${SYSTEM}<|im_end|>\n<|im_start|>user\n${hist[0].text}<|im_end|>\n<|im_start|>assistant\n`;
   const est = Math.ceil(prompt.length / 3) + 40;
-  signal.addEventListener('abort', () => S.llama.stopCompletion?.());
-  await S.llama.completion({prompt, n_predict:Math.max(256, 2048 - est), temperature:0.6, top_p:0.9, stop:['<|im_end|>', '<|endoftext|>']}, d => d?.token && onTok(d.token));
+  const n_predict = Math.max(128, Math.min(S.cfg.npredict, 2048 - est));
+  log(`prompt: ${prompt.length} chars (~${est} tokens), n_predict ${n_predict} (selected ${S.cfg.npredict})`);
+  setPill('Reading prompt...');
+
+  // Tokens may arrive via the completion callback, a plugin event, or only in the final result.
+  // The first source to deliver a token wins, so nothing is counted twice.
+  let src = null; const seen = {cb:0, ev:0};
+  const take = (from, d) => {
+    if (seen[from] < 3) log(`raw ${from}: ${(JSON.stringify(d) || String(d)).slice(0, 140)}`);
+    seen[from]++;
+    const t = typeof d === 'string' ? d : (d?.token ?? d?.data?.token ?? d?.text ?? d?.content);
+    if (typeof t !== 'string' || !t || (src && src !== from)) return;
+    if (!src) log('token source locked: ' + (from === 'cb' ? 'completion callback' : 'plugin event'));
+    src = from; onTok(t);
+  };
+  const plug = window.Capacitor?.Plugins?.LlamaCppPro || window.Capacitor?.Plugins?.LlamaCpp;
+  const handles = [];
+  if (plug?.addListener) {
+    for (const n of ['token', '@LlamaCpp_onToken', 'onToken']) {
+      try { handles.push(await plug.addListener(n, d => take('ev', d))); }
+      catch (e) { log('addListener(' + n + ') failed: ' + (e.message || e)); }
+    }
+    log('plugin listeners registered: ' + handles.length);
+  } else log('no addListener on plugin object; using completion callback only');
+
+  ctl.arm();
+  try {
+    log('completion: called');
+    const r = await S.llama.completion({prompt, n_predict, temperature:0.4, top_p:0.9, stop:['<|im_end|>', '<|endoftext|>']}, d => take('cb', d));
+    log(`completion: returned (cb ${seen.cb}, event ${seen.ev}, text ${(r?.text ?? r?.content ?? '').length} chars)`);
+    ctl.final(r?.text ?? r?.content);
+  } catch (e) { log('completion ERROR: ' + (e.message || e)); throw e; }
+  finally { handles.forEach(h => { try { h?.remove?.(); } catch {} }); }
 }
 
 /* ---------- engine: cloud ---------- */
@@ -342,7 +427,7 @@ async function* sse(res) {
     }
   }
 }
-async function runCloud(hist, onTok, signal) {
+async function runCloud(hist, onTok, signal, ctl) {
   const c = S.cfg, p = c.provider, key = c.keys[p], model = c.models[p];
   if (!key) throw new Error('Add your ' + PROV[p].name + ' API key in AI Engine settings.');
   const vision = p !== 'groq' || /scout|vision/.test(model);
@@ -358,6 +443,7 @@ async function runCloud(hist, onTok, signal) {
     body = {model, stream:true, messages:[{role:'system', content:SYSTEM}, ...hist.map(m => ({role:m.role,
       content:vision && m.imgs?.length ? [{type:'text', text:m.text}, ...m.imgs.map(d => ({type:'image_url', image_url:{url:d}}))] : m.text}))]};
   }
+  ctl?.arm(); log('cloud request: ' + PROV[p].name + ' / ' + model);
   const res = await fetch(url, {method:'POST', signal, headers:{'Content-Type':'application/json', ...headers}, body:JSON.stringify(body)});
   if (!res.ok) throw new Error(PROV[p].name + ' error ' + res.status + ': ' + (await res.text()).slice(0, 200));
   for await (const d of sse(res)) {
@@ -391,8 +477,13 @@ function buildHistory(c, local) {
 
 /* ---------- send ---------- */
 function setBusy(b) { S.busy = b; setIc($('#send'), b ? 'stop' : 'send'); }
+function stopGen() {
+  log('stop requested');
+  S.abort?.abort();
+  try { Promise.resolve(S.llama?.stopCompletion?.()).catch(e => log('stopCompletion error: ' + e.message)); } catch (e) { log('stopCompletion error: ' + e.message); }
+}
 async function send() {
-  if (S.busy) return S.abort?.abort();
+  if (S.busy) return stopGen();
   const inp = $('#input'), text = inp.value.trim();
   if (!text && !S.atts.length) return;
   const c = chat(), files = S.atts.filter(a => a.type === 'text'), imgs = S.atts.filter(a => a.type === 'img');
@@ -401,19 +492,71 @@ async function send() {
   if (c.messages.length === 1) c.title = (text || S.atts[0].name).slice(0, 40);
   const ai = {role:'assistant', content:''}; c.messages.push(ai);
   inp.value = ''; inp.style.height = ''; S.atts = []; renderAtts();
-  const hist = buildHistory(c, S.cfg.mode === 'local');
+  const local = S.cfg.mode === 'local';
+  const hist = buildHistory(c, local);
   setBusy(true); S.abort = new AbortController(); renderMsgs(); renderChats();
-  const el = () => $('#msgs [data-last="1"]');
-  let lastPrev = 0;
-  const onTok = t => {
-    ai.content += t; const e = el(); if (e) { paintAI(e, ai, true); $('#msgs').scrollTop = $('#msgs').scrollHeight; }
-    if (Date.now() - lastPrev > 1500) { lastPrev = Date.now(); const {code} = parseReply(ai.content); if (code) { c.code = code; renderPreview(); } }
+
+  const t0 = Date.now(); let tokens = 0, tFirst = 0, finished = false, stopped = false, sawEnd = false, watch = null, lastUI = 0;
+  log(`send: engine ${local ? 'local' : S.cfg.provider}, request ${text.length} chars`);
+  setPill(local ? 'Reading prompt...' : 'Connecting...');
+
+  const refresh = force => {
+    const now = Date.now(); if (!force && now - lastUI < 80) return; lastUI = now;
+    const e = $('#msgs [data-last="1"]'); if (e) paintAI(e, ai, !finished);
+    const box = $('#msgs'); box.scrollTop = box.scrollHeight;
+    const {code} = parseReply(ai.content);
+    if (!sawEnd) paintCode(code || ai.content, !finished);
+    if (code && !sawEnd && /<\/html>/i.test(code)) {
+      sawEnd = true; c.code = code; renderPreview(); setTab('preview'); log('closing </html> detected: preview rendered');
+    }
+    if (tokens && !finished) setPill(`Writing: ${tokens} tokens \u2022 ${(tokens / Math.max(0.25, (now - tFirst) / 1000)).toFixed(1)} tok/s`);
   };
-  try { await (S.cfg.mode === 'local' ? runLocal : runCloud)(hist, onTok, S.abort.signal); }
-  catch (e) { if (e.name !== 'AbortError') ai.error = e.message || String(e); }
+  const onTok = t => {
+    if (finished) return;
+    if (!tokens) {
+      tFirst = Date.now(); clearTimeout(watch); ai.warn = '';
+      log(`first token after ${((tFirst - t0) / 1000).toFixed(1)}s`);
+      setPane('view'); setTab('code');
+    }
+    tokens++; ai.content += t; refresh(!tokens || tokens === 1);
+  };
+  const ctl = {
+    arm() {
+      clearTimeout(watch);
+      watch = setTimeout(() => {
+        if (tokens || finished) return;
+        ai.warn = 'No tokens after 20 s. Last plugin status: ' + lastStatus;
+        log('WATCHDOG: ' + ai.warn); setPill('No tokens yet...', 'wn');
+        const e = $('#msgs [data-last="1"]'); if (e) paintAI(e, ai, true);
+      }, 20000);
+    },
+    final(t) {
+      if (typeof t !== 'string' || t.length <= ai.content.length) return;
+      log(`final text fallback used (${t.length} chars)`);
+      if (!tokens) onTok(t); else { ai.content = t; refresh(true); }
+    }
+  };
+  const aborted = new Promise((_, rej) => S.abort.signal.addEventListener('abort', () => rej(Object.assign(new Error('Stopped'), {name:'AbortError'})), {once:true}));
+  const run = (local ? runLocal : runCloud)(hist, onTok, S.abort.signal, ctl); run.catch(() => {});
+  try { await Promise.race([run, aborted]); }
+  catch (e) {
+    if (e.name === 'AbortError') { stopped = true; log('generation stopped'); }
+    else { ai.error = e.message || String(e); log('ERROR: ' + ai.error); }
+  }
+  finished = true; clearTimeout(watch);
+  if (tokens) ai.warn = '';
+
   const {code} = parseReply(ai.content);
-  if (code) { c.code = code; renderPreview(); if (matchMedia('(max-width:899px)').matches && S.cur === c.id) setPane('view'); }
-  else if (!ai.error && !ai.content) ai.error = 'No response received.';
+  if (code) {
+    c.code = code; renderPreview(); setTab('preview');
+    if (matchMedia('(max-width:899px)').matches && S.cur === c.id) setPane('view');
+  } else { renderPreview(); setTab('preview'); if (tokens) setPane('chat'); }
+  if (!code && !ai.error && !ai.content && !stopped) ai.error = 'No response received.';
+  const secs = Math.round((Date.now() - t0) / 1000);
+  if (ai.error) setPill('Failed after ' + secs + 's', 'er');
+  else if (stopped) setPill(`Stopped after ${secs}s \u2022 ${tokens} tokens`, 'wn');
+  else setPill(`Done in ${secs}s \u2022 ${tokens} tokens`, 'ok');
+  log(`finished: ${secs}s, ${tokens} tokens, ${ai.content.length} chars${code ? ', code ' + code.length + ' chars' : ''}`);
   setBusy(false); persist(); if (S.cur === c.id) renderMsgs();
 }
 
@@ -441,12 +584,14 @@ function renderSettings() {
   $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.mode === c.mode));
   $('#pLocal').classList.toggle('hide', c.mode !== 'local'); $('#pCloud').classList.toggle('hide', c.mode !== 'cloud');
   $('#path').value = c.path;
+  $$('#npSeg button').forEach(b => b.classList.toggle('on', +b.dataset.np === c.npredict));
   $$('#provSeg button').forEach(b => b.classList.toggle('on', b.dataset.p === c.provider));
   $('#key').value = c.keys[c.provider]; $('#model').value = c.models[c.provider]; $('#provHint').textContent = PROV[c.provider].hint;
   refreshEngine();
 }
 
 /* ---------- drawer ---------- */
+log('CodeQueue Studio started');
 const closeSide = () => document.body.classList.remove('side');
 function renderAll() { renderChats(); renderMsgs(); renderPreview(); }
 
@@ -479,6 +624,13 @@ $('#path').oninput = e => { S.cfg.path = e.target.value.trim(); saveCfg(); if (S
 $('#browse').onclick = () => $('#gguf').click();
 $('#gguf').onchange = e => { const f = e.target.files[0]; if (f) { $('#path').value = '/sdcard/Download/' + f.name; $('#path').dispatchEvent(new Event('input')); } e.target.value = ''; };
 $('#load').onclick = () => loadModel().catch(() => {});
+
+$('#logBtn').onclick = () => { $('#logModal').classList.add('on'); renderLogs(); };
+$('#logClose').onclick = () => $('#logModal').classList.remove('on');
+$('#logModal').onclick = e => { if (e.target.id === 'logModal') e.target.classList.remove('on'); };
+$('#logCopy').onclick = () => copyText(LOG.join('\n') || '(empty)', 'Log copied');
+$('#logClear').onclick = () => { LOG.length = 0; renderLogs(); };
+$$('#npSeg button').forEach(b => b.onclick = () => { S.cfg.npredict = +b.dataset.np; saveCfg(); renderSettings(); });
 
 icons();
 if (!chat()) { S.chats.length ? S.cur = S.chats[0].id : null; }
