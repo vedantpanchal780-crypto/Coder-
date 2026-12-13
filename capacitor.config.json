@@ -2,12 +2,11 @@
   "appId": "com.codequeue.studio",
   "appName": "CodeQueue Studio",
   "webDir": "www",
-  "backgroundColor": "#0f1115",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": true
+  },
   "server": {
     "androidScheme": "https"
-  },
-  "android": {
-    "allowMixedContent": false,
-    "backgroundColor": "#0f1115"
   }
 }
