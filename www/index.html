@@ -270,12 +270,8 @@
           <label class="stat">Max tokens
             <select id="maxTokens">
               <option value="512">512</option>
-              <option value="1024">1024</option>
-              <option value="1500">1500</option>
-              <option value="4096">4096</option>
-              <option value="8192" selected>8192</option>
-              <option value="16384">16384</option>
-              <option value="20000">20000</option>
+              <option value="1024" selected>1024</option>
+              <option value="max">Max</option>
             </select>
           </label>
           <button class="btn ghost" id="continueBtn" style="display:none;">Continue</button>
@@ -345,14 +341,14 @@
           <input id="modelPath" value="/sdcard/Download/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf">
         </div>
         <div class="field-row">
-          <div class="field"><label>Context (n_ctx)</label><input id="nCtx" value="8192"></div>
-          <div class="field"><label>Threads (n_threads)</label><input id="nThreads" value="4"></div>
+          <div class="field"><label>Context (n_ctx)</label><input id="nCtx" value="1024" readonly></div>
+          <div class="field"><label>Threads (n_threads)</label><input id="nThreads" value="4" readonly></div>
         </div>
         <div class="field-row">
           <div class="field"><label>Repeat penalty</label><input id="repeatPenalty" value="1.15"></div>
           <div class="field"><label>Repeat last n</label><input id="repeatLastN" value="256"></div>
         </div>
-        <div class="hint">n_ctx must comfortably cover prompt + max tokens — e.g. 8192 ctx supports up to ~7k of generation. Repeat penalty &gt;1 discourages looping; raise toward 1.3 if loops persist.</div>
+        <div class="hint">The local model uses a 1024-token context and 4 threads. Keep prompts concise to leave room for generated code.</div>
         <div class="hint" id="offlineStatusHint">Not loaded yet.</div>
       </div>
       <div class="modal-pane" id="mpane-cloud">
@@ -380,7 +376,22 @@
 
 <input type="file" id="fileBrowseInput" accept=".gguf" style="display:none;">
 
-<script>
+<script type="module">
+import { initLlama as bundledInitLlama, releaseAllLlama as bundledReleaseAllLlama } from 'llama-cpp-pro';
+
+let initLlama = bundledInitLlama;
+let releaseAllLlama = bundledReleaseAllLlama;
+let llamaImportError = null;
+const llamaModuleReady = (async () => {
+  try {
+    const mod = await import('llama-cpp-pro');
+    initLlama = mod.initLlama || initLlama;
+    releaseAllLlama = mod.releaseAllLlama || releaseAllLlama;
+  } catch (e) {
+    llamaImportError = e;
+  }
+})();
+
 (function(){
   "use strict";
 
@@ -631,8 +642,11 @@
     return null;
   }
 
-  window.addEventListener('load', () => {
+  window.addEventListener('load', async () => {
+    await llamaModuleReady;
     const plugin = getLlamaPlugin();
+    log('Registered Capacitor plugins: ' + JSON.stringify(Object.keys(window.Capacitor?.Plugins || {})));
+    if (llamaImportError) log('Dynamic llama-cpp-pro import fallback failed: ' + llamaImportError.message, 'warn');
     if (plugin) {
       try { log('LlamaCpp methods: ' + JSON.stringify(Object.keys(plugin))); }
       catch(e){ log('Could not enumerate LlamaCpp methods: ' + e.message, 'warn'); }
@@ -640,10 +654,13 @@
       log('LlamaCpp plugin not detected (running outside Capacitor / plugin not installed).', 'warn');
     }
     loadStore();
+    $('#nCtx').value = '1024';
+    $('#nThreads').value = '4';
     if (!state.chats.length) newChat(); else { renderChatList(); renderMessages(); renderCode(); renderPreview(); }
   });
 
   let tokenListenersBound = false;
+  let completionCallbackSeen = false;
   let streamBuffer = '';
   let streamStartTime = 0;
   let streamTokenCount = 0;
@@ -675,37 +692,51 @@
     } catch(e){ /* plugin may not expose a stop method — the finally block still ends the UI wait */ }
   }
 
-  function bindTokenListeners(plugin){
+  async function bindTokenListeners(plugin){
     if (tokenListenersBound || !plugin || !plugin.addListener) return;
-    ['token', 'onToken', 'partialCompletion', 'llamaToken'].forEach(evt => {
-      try {
-        plugin.addListener(evt, (data) => {
-          const chunk = (data && (data.token || data.text || data.content)) || (typeof data === 'string' ? data : '');
-          if (chunk && onLiveToken) onLiveToken(chunk);
-        });
-      } catch(e){ /* event name not supported by this plugin build */ }
-    });
-    tokenListenersBound = true;
+    try {
+      await plugin.addListener('@LlamaCpp_onToken', (data) => {
+        if (data && data.contextId !== activeContextId) return;
+        const chunk = tokenText(data && (data.tokenResult || data));
+        if (chunk && onLiveToken) {
+          setTimeout(() => {
+            if (!completionCallbackSeen && onLiveToken) onLiveToken(chunk);
+          }, 0);
+        }
+      });
+      tokenListenersBound = true;
+    } catch(e) {
+      log('Native token event listener unavailable: ' + e.message, 'warn');
+    }
+  }
+
+  function tokenText(data){
+    if (typeof data === 'string') return data;
+    if (!data || typeof data !== 'object') return '';
+    return data.token || data.text || data.content || data.completion || '';
   }
 
   async function loadLocalModel(){
+    await llamaModuleReady;
     const plugin = getLlamaPlugin();
-    if (!plugin || !plugin.initLlama) {
-      log('initLlama not available on LlamaCpp plugin.', 'err');
+    if (typeof initLlama !== 'function') {
+      log('initLlama is not available from llama-cpp-pro.', 'err');
       setEngineStatus('Offline — plugin missing', 'error');
       return;
     }
     const modelPath = $('#modelPath').value.trim();
-    const n_ctx = parseInt($('#nCtx').value, 10) || 1024;
-    const n_threads = parseInt($('#nThreads').value, 10) || 4;
     setEngineStatus('Loading model…', 'loading');
     log('Loading model: ' + modelPath);
     try {
-      const ctx = await plugin.initLlama({
+      if (state.engine.ctx && typeof releaseAllLlama === 'function') {
+        await releaseAllLlama();
+        state.engine.ctx = null;
+      }
+      const ctx = await initLlama({
         model: modelPath,
-        n_ctx: n_ctx,
+        n_ctx: 1024,
         n_batch: 128,
-        n_threads: n_threads,
+        n_threads: 4,
         use_mmap: true,
         n_gpu_layers: 0
       });
@@ -713,7 +744,7 @@
       ctx.model.chatTemplates = { minja: false, llamaChat: false };
       state.engine.ctx = ctx;
       state.engine.status = 'ready';
-      bindTokenListeners(plugin);
+      await bindTokenListeners(plugin);
       setEngineStatus('Offline — ready', 'ready');
       $('#offlineStatusHint').textContent = 'Model loaded. Context id: ' + (ctx.contextId ?? ctx.id ?? 0);
       log('Model loaded successfully.', 'ok');
@@ -726,22 +757,21 @@
   $('#loadModelBtn').onclick = loadLocalModel;
 
   async function quickPing(){
-    const plugin = getLlamaPlugin();
-    if (!plugin || !plugin.completion) { log('completion not available — load the model first.', 'err'); return; }
     if (!state.engine.ctx) { log('No active context — load the model first.', 'warn'); return; }
     log('Quick Ping: sending test prompt…');
     try {
       const prompt = '<|im_start|>system\nYou are an expert HTML5/CSS/JS developer. Output only complete single-file HTML code.<|im_end|>\n<|im_start|>user\nReply with OK<|im_end|>\n<|im_start|>assistant\n';
-      const result = await plugin.completion({
-        contextId: state.engine.ctx.contextId ?? state.engine.ctx.id ?? 0,
+      const repeatPenalty = parseFloat($('#repeatPenalty').value) || 1.15;
+      const repeatLastN = parseInt($('#repeatLastN').value, 10) || 256;
+      const result = await state.engine.ctx.completion({
         prompt: prompt,
         n_predict: 10,
         temperature: 0.3,
-        repeat_penalty: parseFloat($('#repeatPenalty').value) || 1.15,
-        repeat_last_n: parseInt($('#repeatLastN').value, 10) || 256,
+        repeat_penalty: repeatPenalty,
+        repeat_last_n: repeatLastN,
         emit_partial_completion: true,
         stop: ['<|im_end|>', '<|endoftext|>']
-      });
+      }, () => {});
       log('Quick Ping response: ' + (result && result.text ? result.text : '(see token stream above)'), 'ok');
     } catch(e){
       log('Quick Ping failed: ' + (e && e.message ? e.message : JSON.stringify(e)), 'err');
@@ -776,11 +806,11 @@
   ============================================================ */
   async function generateLocal(userMessage, assistantBubble, continueMode){
     const plugin = getLlamaPlugin();
-    if (!plugin || !plugin.completion) throw new Error('LlamaCpp.completion is not available.');
     if (!state.engine.ctx) throw new Error('No model loaded. Open AI Engine and load a model first.');
 
-    bindTokenListeners(plugin);
-    const maxTokens = parseInt($('#maxTokens').value, 10) || 1024;
+    await bindTokenListeners(plugin);
+    const selectedTokens = $('#maxTokens').value;
+    const maxTokens = selectedTokens === 'max' ? 1024 : (parseInt(selectedTokens, 10) || 1024);
     const repeatPenalty = parseFloat($('#repeatPenalty').value) || 1.15;
     const repeatLastN = parseInt($('#repeatLastN').value, 10) || 256;
     const prompt = continueMode ? (activeChat().lastHtml + '\n') : buildChatMLPrompt(userMessage);
@@ -790,10 +820,12 @@
     streamTokenCount = 0;
     streamStartTime = performance.now();
     assistantBubble.textContent = streamBuffer;
+    completionCallbackSeen = false;
     let loopStopped = false;
 
-    onLiveToken = (chunk) => {
+    onLiveToken = (chunk, fromCompletion) => {
       if (loopStopped) return;
+      if (fromCompletion) completionCallbackSeen = true;
       streamBuffer += chunk;
       streamTokenCount++;
       assistantBubble.textContent = streamBuffer;
@@ -808,8 +840,7 @@
     };
 
     try {
-      const result = await plugin.completion({
-        contextId: activeContextId,
+      const result = await state.engine.ctx.completion({
         prompt: prompt,
         n_predict: maxTokens,
         temperature: 0.3,
@@ -817,6 +848,9 @@
         repeat_last_n: repeatLastN,
         emit_partial_completion: true,
         stop: ['<|im_end|>', '<|endoftext|>']
+      }, (data) => {
+        const chunk = tokenText(data);
+        if (chunk) onLiveToken(chunk, true);
       });
       if ((!streamBuffer || streamBuffer.length === 0) && result && result.text) {
         streamBuffer = result.text;

@@ -1,7 +1,7 @@
 {
   "appId": "com.codequeue.studio",
   "appName": "CodeQueue Studio",
-  "webDir": "www",
+  "webDir": "dist",
   "bundledWebRuntime": false,
   "android": {
     "allowMixedContent": true
