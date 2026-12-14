@@ -22,7 +22,8 @@ const MIN_SDK = 26;
 const PERMISSIONS = [
   '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
   '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
-  '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />'
+  '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />',
+  '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />'
 ];
 
 function patchManifest() {

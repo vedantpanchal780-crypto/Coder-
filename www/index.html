@@ -340,7 +340,7 @@
             <div class="grow"></div>
             <button class="btn ghost" id="refreshPreview">Refresh</button>
           </div>
-          <iframe id="previewFrame" sandbox="allow-scripts allow-modals allow-forms allow-popups"></iframe>
+          <iframe id="previewFrame" sandbox="allow-scripts allow-same-origin allow-forms allow-modals" style="touch-action: manipulation;"></iframe>
         </div>
         <div class="pane" id="pane-code">
           <div class="pane-bar">
@@ -413,6 +413,7 @@
         <div class="field"><label>Model name</label><input id="cloudModel" placeholder="e.g. gpt-4o-mini, gemini-1.5-flash, llama-3.1-70b-versatile"></div>
         <div class="field"><label>Base URL (optional, OpenAI-compatible only)</label><input id="cloudBaseUrl" placeholder="https://api.openai.com/v1"></div>
         <div class="hint">Keys are stored only in this device's local storage.</div>
+        <button class="btn" id="testCloudKeyBtn">Test Key</button>
       </div>
     </div>
     <div class="modal-foot">
@@ -454,6 +455,7 @@
 <script type="module">
 import { initLlama as bundledInitLlama, releaseAllLlama as bundledReleaseAllLlama } from 'llama-cpp-pro';
 import '@capacitor/filesystem';
+import '@capacitor/local-notifications';
 import '@capacitor/share';
 
 let initLlama = bundledInitLlama;
@@ -549,6 +551,16 @@ const llamaModuleReady = (async () => {
     } catch(e){ log('Completion sound unavailable: ' + e.message, 'warn'); }
   }
   $('#dismissCompletionAlert').onclick = () => $('#completionAlert').classList.remove('open');
+  async function requestNotificationPermission(){
+    const notifications = window.Capacitor?.Plugins?.LocalNotifications;
+    if (!notifications?.requestPermissions) return;
+    try {
+      const result = await notifications.requestPermissions();
+      log('Notification permission: ' + JSON.stringify(result), 'info');
+    } catch(e){
+      log('Notification permission request failed: ' + (e.message || String(e)), 'err');
+    }
+  }
   async function notifyDone(title, body){
     $('#completionAlertText').textContent = body ? title + ' — ' + body : title;
     $('#completionAlert').classList.add('open');
@@ -573,6 +585,21 @@ const llamaModuleReady = (async () => {
         });
       }
     } catch(e){ log('Completion sound unavailable: ' + e.message, 'warn'); }
+    const notifications = window.Capacitor?.Plugins?.LocalNotifications;
+    if (notifications?.schedule) {
+      try {
+        await notifications.schedule({
+          notifications: [{
+            id: Date.now() % 100000,
+            title,
+            body,
+            schedule: { at: new Date(Date.now() + 200) }
+          }]
+        });
+      } catch(e){
+        log('Local notification failed: ' + (e.message || String(e)), 'err');
+      }
+    }
   }
 
   /* ============================================================
@@ -922,6 +949,55 @@ const llamaModuleReady = (async () => {
   }
   $('#pingBtn').onclick = quickPing;
 
+  async function testCloudKey(){
+    saveCloudSettings();
+    const cfg = state.engine.cloud;
+    if (!cfg.key) {
+      log('Test Key error: no API key entered.', 'err');
+      return;
+    }
+    try {
+      if (cfg.provider === 'gemini' || cfg.key.startsWith('AIza')) {
+        const model = cfg.model || 'gemini-3.8-flash';
+        const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+          encodeURIComponent(model) + ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(cfg.key.trim());
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: 'Reply OK' }] }] })
+        });
+        if (!response.ok) {
+          const errorBody = await response.text();
+          log('Test Key HTTP ' + response.status + ' ' + response.statusText + ': ' + errorBody, 'err');
+          return;
+        }
+        log('Test Key HTTP ' + response.status + ' ' + response.statusText, 'ok');
+        if (response.body) await response.body.cancel();
+        return;
+      }
+
+      const base = (cfg.baseUrl || (cfg.provider === 'groq'
+        ? 'https://api.groq.com/openai/v1'
+        : 'https://api.openai.com/v1')).replace(/\/$/, '');
+      const model = cfg.model || (cfg.provider === 'groq' ? 'llama-3.1-70b-versatile' : 'gpt-4o-mini');
+      const response = await fetch(base + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.key },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: 'Reply OK' }],
+          max_tokens: 8
+        })
+      });
+      const responseBody = await response.text();
+      log('Test Key HTTP ' + response.status + ' ' + response.statusText +
+        (response.ok ? '' : ': ' + responseBody), response.ok ? 'ok' : 'err');
+    } catch(e){
+      log('Test Key error: ' + (e.message || String(e)), 'err');
+    }
+  }
+  $('#testCloudKeyBtn').onclick = testCloudKey;
+
   function saveCloudSettings(){
     state.engine.cloud = {
       provider: $('#cloudProvider').value,
@@ -1104,17 +1180,70 @@ const llamaModuleReady = (async () => {
     let text = '';
     const t0 = performance.now();
 
-    if (cfg.provider === 'gemini') {
-      const model = cfg.model || 'gemini-1.5-flash';
-      const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(cfg.key);
-      const resp = await fetch(url, {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ contents: [{ role:'user', parts:[{ text: sys + '\n\n' + userMessage }]}]})
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error((data.error && data.error.message) || 'Gemini request failed');
-      text = (data.candidates && data.candidates[0] && data.candidates[0].content &&
-              data.candidates[0].content.parts && data.candidates[0].content.parts[0].text) || '';
+    if (cfg.provider === 'gemini' || cfg.key.startsWith('AIza')) {
+      const model = cfg.model || 'gemini-3.8-flash';
+      const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+        encodeURIComponent(model) + ':streamGenerateContent?alt=sse&key=' + encodeURIComponent(cfg.key.trim());
+      const fullPrompt = sys + '\n\n' + userMessage;
+      streamBuffer = '';
+      streamTokenCount = 0;
+      streamStartTime = t0;
+      progressTokenCount = 0;
+      completionInProgress = true;
+      let pendingLine = '';
+      const updateStreamView = () => {
+        assistantBubble.textContent = text;
+        liveUpdateCodeAndPreview(text);
+        $('#messages').scrollTop = $('#messages').scrollHeight;
+        updateSpeed();
+      };
+      codeFlushTimer = setInterval(updateStreamView, 250);
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: fullPrompt }] }] })
+        });
+        if (!resp.ok) {
+          const errorBody = await resp.text();
+          let message = errorBody;
+          try { message = JSON.parse(errorBody).error?.message || errorBody; } catch(e) { message = errorBody; }
+          throw new Error('Gemini HTTP ' + resp.status + ' ' + resp.statusText +
+            (message ? ': ' + message : ''));
+        }
+        if (!resp.body) throw new Error('Gemini response did not include a readable stream.');
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        const consumeLine = (line) => {
+          if (!line.startsWith('data:')) return;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') return;
+          const chunk = JSON.parse(payload);
+          if (chunk.error) throw new Error(chunk.error.message || JSON.stringify(chunk.error));
+          const tokenText = chunk.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          if (tokenText) {
+            text += tokenText;
+            streamBuffer = text;
+            streamTokenCount = Math.max(1, Math.round(text.length / 4));
+            progressTokenCount = streamTokenCount;
+          }
+        };
+        while (true) {
+          const { value, done } = await reader.read();
+          pendingLine += decoder.decode(value || new Uint8Array(), { stream: !done });
+          const lines = pendingLine.split(/\r?\n/);
+          pendingLine = lines.pop() || '';
+          lines.forEach(consumeLine);
+          if (done) break;
+        }
+        if (pendingLine) consumeLine(pendingLine);
+      } finally {
+        completionInProgress = false;
+        if (codeFlushTimer) clearInterval(codeFlushTimer);
+        codeFlushTimer = null;
+        updateStreamView();
+      }
+      return text;
     } else {
       const base = (cfg.baseUrl || (cfg.provider === 'groq' ? 'https://api.groq.com/openai/v1' : 'https://api.openai.com/v1')).replace(/\/$/, '');
       const model = cfg.model || (cfg.provider === 'groq' ? 'llama-3.1-70b-versatile' : 'gpt-4o-mini');
@@ -1295,7 +1424,11 @@ const llamaModuleReady = (async () => {
   promptInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
   });
-  $('#sendBtn').onclick = () => { resumeCompletionAudio(); sendMessage(); };
+  $('#sendBtn').onclick = () => {
+    resumeCompletionAudio();
+    requestNotificationPermission();
+    sendMessage();
+  };
   $('#continueBtn').onclick = () => { resumeCompletionAudio(); sendMessage(true); };
   $('#queueBtn').onclick = () => $('#queueOverlay').classList.add('open');
   $('#closeQueueBtn').onclick = () => $('#queueOverlay').classList.remove('open');
@@ -1362,7 +1495,11 @@ const llamaModuleReady = (async () => {
   $('#queueItemInput').addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); $('#addQueueItemBtn').click(); }
   });
-  $('#startQueueBtn').onclick = () => { resumeCompletionAudio(); runBatchQueue(); };
+  $('#startQueueBtn').onclick = () => {
+    resumeCompletionAudio();
+    requestNotificationPermission();
+    runBatchQueue();
+  };
   renderQueueItems();
 
   function compactHtmlForContext(html){
