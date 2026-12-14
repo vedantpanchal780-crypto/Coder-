@@ -123,8 +123,11 @@
   .msg.assistant .avatar{background:#1d2b22; color:var(--ok);}
   .msg .bubble{
     background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 12px;
-    white-space:pre-wrap; word-break:break-word; line-height:1.5; font-size:13.5px; max-width:calc(100% - 40px);
+    white-space:pre-wrap; word-break:break-word; line-height:1.5; font-size:13.5px; max-width:100%;
   }
+  .msg .message-content{display:flex; flex-direction:column; align-items:flex-start; min-width:0; max-width:calc(100% - 36px);}
+  .message-actions{display:flex; gap:4px; margin-top:4px;}
+  .message-actions .btn{padding:3px 7px; font-size:11px;}
   .msg.user .bubble{background:#141922;}
   .msg .bubble code{font-family:var(--mono); background:#0A0D12; padding:1px 5px; border-radius:4px; font-size:12.5px;}
   .msg .bubble pre{font-family:var(--mono); background:#0A0D12; padding:10px; border-radius:7px; overflow-x:auto; font-size:12.5px; border:1px solid var(--border);}
@@ -143,6 +146,13 @@
   .generation-progress.done .progress-fill{background:var(--ok);}
   @keyframes progress-warmup{from{transform:translateX(-20%);}to{transform:translateX(20%);}}
   .composer-row{display:flex; align-items:flex-end; gap:8px; background:var(--panel-2); border:1px solid var(--border); border-radius:10px; padding:8px;}
+  .attachment-list{display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px;}
+  .attachment-chip{display:flex; align-items:center; gap:6px; max-width:100%; padding:4px 6px; border:1px solid var(--border); border-radius:7px; background:var(--panel-2); color:var(--muted); font-size:11px;}
+  .attachment-chip .attachment-name{max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text);}
+  .attachment-chip .attachment-type{padding:2px 4px; border-radius:4px; background:var(--accent-dim); color:var(--accent); text-transform:uppercase; font-size:9px;}
+  .attachment-chip img{width:26px; height:26px; object-fit:cover; border-radius:4px;}
+  .attachment-chip .remove-attachment{padding:0 3px; border:0; background:transparent; color:var(--muted); font-size:16px;}
+  .attachment-picker{width:32px; height:32px; justify-content:center; padding:0; flex-shrink:0; font-size:20px;}
   .composer textarea{
     flex:1; background:transparent; border:none; outline:none; color:var(--text); resize:none;
     font-family:var(--sans); font-size:13.5px; max-height:140px; min-height:22px; line-height:1.5;
@@ -307,7 +317,9 @@
           </div>
           <div class="progress-track"><div class="progress-fill" id="generationProgressFill"></div></div>
         </div>
+        <div class="attachment-list" id="attachmentList" aria-live="polite"></div>
         <div class="composer-row">
+          <button class="btn attachment-picker" id="attachmentBtn" type="button" aria-label="Attach files" title="Attach files">+</button>
           <textarea id="promptInput" rows="1" placeholder="Describe the app or paste a change request… (Shift+Enter for newline)"></textarea>
           <button class="btn" id="queueBtn">Queue</button>
           <button class="btn primary" id="sendBtn">Send</button>
@@ -468,6 +480,9 @@
 <div class="top-banner-alert" id="completionAlert" role="alert" aria-live="assertive"><strong id="completionAlertText"></strong><button class="btn" id="dismissCompletionAlert" aria-label="Dismiss alert">Dismiss</button></div>
 
 <input type="file" id="fileBrowseInput" accept=".gguf" style="display:none;">
+<input type="file" id="attachmentInput" accept="image/*,.txt,.md,.html,.css,.js,.json,.csv,.pdf,.docx" multiple style="display:none;">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
 
 <script type="module">
 import { initLlama as bundledInitLlama, releaseAllLlama as bundledReleaseAllLlama } from 'llama-cpp-pro';
@@ -749,12 +764,69 @@ const llamaModuleReady = (async () => {
     const avatar = document.createElement('div');
     avatar.className = 'avatar';
     avatar.textContent = m.role === 'user' ? 'U' : 'AI';
+    const content = document.createElement('div');
+    content.className = 'message-content';
     const bubble = document.createElement('div');
     bubble.className = 'bubble';
     bubble.textContent = m.content;
+    content.appendChild(bubble);
+    const actions = document.createElement('div');
+    actions.className = 'message-actions';
+    const copyButton = document.createElement('button');
+    copyButton.className = 'btn ghost';
+    copyButton.type = 'button';
+    copyButton.textContent = 'Copy';
+    copyButton.onclick = () => copyMessage(m.content);
+    actions.appendChild(copyButton);
+    if (m.role === 'user') {
+      const editButton = document.createElement('button');
+      editButton.className = 'btn ghost';
+      editButton.type = 'button';
+      editButton.textContent = 'Edit';
+      editButton.onclick = () => {
+        if (state.generating) return;
+        const chat = activeChat();
+        const messageIndex = chat ? chat.messages.indexOf(m) : -1;
+        if (messageIndex === -1) return;
+        promptInput.value = m.content;
+        chat.messages.splice(messageIndex);
+        chat.lastHtml = '';
+        state.lastHtmlComplete = false;
+        $('#continueBtn').style.display = 'none';
+        saveStore();
+        renderMessages();
+        renderChatList();
+        renderCode();
+        renderPreview();
+        renderFiles();
+        promptInput.dispatchEvent(new Event('input'));
+        promptInput.focus();
+      };
+      actions.appendChild(editButton);
+    }
+    content.appendChild(actions);
     row.appendChild(avatar);
-    row.appendChild(bubble);
+    row.appendChild(content);
     return row;
+  }
+
+  async function copyMessage(text){
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
+      await navigator.clipboard.writeText(text);
+      showToast('Copied');
+      return;
+    } catch(e) {}
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch(e) {}
+    textarea.remove();
+    showToast(copied ? 'Copied' : 'Copy failed');
   }
 
   $('#newChatBtn').onclick = newChat;
@@ -815,8 +887,16 @@ const llamaModuleReady = (async () => {
   $('#browseBtn').onclick = () => $('#fileBrowseInput').click();
   $('#fileBrowseInput').onchange = (e) => {
     const f = e.target.files[0];
-    if (f) { $('#modelPath').value = f.name; log('Selected file: ' + f.name + ' (native path must be set manually on-device)'); }
+    if (f) {
+      $('#modelPath').value = normalizeModelPath(f.name);
+      log('Selected model: ' + $('#modelPath').value);
+    }
+    e.target.value = '';
   };
+  function normalizeModelPath(path){
+    const cleanPath = String(path || '').trim();
+    return cleanPath && !cleanPath.includes('/') ? '/sdcard/Download/' + cleanPath : cleanPath;
+  }
 
   /* ============================================================
      llama-cpp-pro plugin bridge
@@ -925,7 +1005,8 @@ const llamaModuleReady = (async () => {
       setEngineStatus('Unavailable', 'error');
       return;
     }
-    const modelPath = $('#modelPath').value.trim();
+    const modelPath = normalizeModelPath($('#modelPath').value);
+    $('#modelPath').value = modelPath;
     setEngineStatus('Loading model…', 'loading');
     log('Loading model: ' + modelPath);
     try {
@@ -1218,7 +1299,7 @@ const llamaModuleReady = (async () => {
   /* ============================================================
      Cloud generation
   ============================================================ */
-  async function generateCloud(userMessage, assistantBubble){
+  async function generateCloud(userMessage, assistantBubble, imageParts){
     const cfg = state.engine.cloud;
     if (!cfg || !cfg.key) throw new Error('No cloud API key set. Open AI Engine → Cloud APIs.');
     const sys = 'You are an expert HTML5/CSS/JS developer. Output only complete single-file HTML code.';
@@ -1247,7 +1328,13 @@ const llamaModuleReady = (async () => {
         const resp = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: fullPrompt }] }] })
+          body: JSON.stringify({
+            contents: [{
+              parts: [{ text: fullPrompt }].concat((imageParts || []).map(image => ({
+                inlineData: { mimeType: image.mimeType, data: image.data }
+              })))
+            }]
+          })
         });
         if (!resp.ok) {
           const errorBody = await resp.text();
@@ -1463,8 +1550,165 @@ const llamaModuleReady = (async () => {
   ============================================================ */
   const promptInput = $('#promptInput');
   let queuedPrompts = [];
+  let attachments = [];
   let queueRunning = false;
   let stopQueueRequested = false;
+  const attachmentInput = $('#attachmentInput');
+  const attachmentList = $('#attachmentList');
+
+  function readFile(file, method){
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error || new Error('Could not read file'));
+      reader[method](file);
+    });
+  }
+
+  function imageDimensions(dataUrl){
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
+      image.onerror = () => reject(new Error('Could not load image'));
+      image.src = dataUrl;
+    });
+  }
+
+  function documentFallback(file, reason){
+    return '[Text extraction unavailable for ' + file.name + (reason === 'offline'
+      ? ' while offline because the document reader is not cached. Connect to the internet or paste the document text.'
+      : '. Please try another file or paste its text.') + ']';
+  }
+
+  async function extractPdfText(file){
+    if (!window.pdfjsLib) return documentFallback(file, 'offline');
+    try {
+      const buffer = await readFile(file, 'readAsArrayBuffer');
+      const pdfjs = window.pdfjsLib;
+      if (pdfjs.GlobalWorkerOptions && !pdfjs.GlobalWorkerOptions.workerSrc) {
+        pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      }
+      const pdf = await pdfjs.getDocument({ data: new Uint8Array(buffer) }).promise;
+      let text = '';
+      for (let pageNumber = 1; pageNumber <= pdf.numPages && text.length < 6000; pageNumber++) {
+        const page = await pdf.getPage(pageNumber);
+        const content = await page.getTextContent();
+        text += content.items.map(item => item.str || '').join(' ') + '\n';
+      }
+      return text.slice(0, 6000);
+    } catch(e) {
+      log('PDF text extraction failed for ' + file.name + ': ' + e.message, 'warn');
+      return documentFallback(file, 'error');
+    }
+  }
+
+  async function extractDocxText(file){
+    if (!window.mammoth) return documentFallback(file, 'offline');
+    try {
+      const buffer = await readFile(file, 'readAsArrayBuffer');
+      const result = await window.mammoth.extractRawText({ arrayBuffer: buffer });
+      return String(result.value || '').slice(0, 6000);
+    } catch(e) {
+      log('Word text extraction failed for ' + file.name + ': ' + e.message, 'warn');
+      return documentFallback(file, 'error');
+    }
+  }
+
+  async function createAttachment(file){
+    const extension = file.name.split('.').pop().toLowerCase();
+    if (file.type.startsWith('image/')) {
+      const dataUrl = await readFile(file, 'readAsDataURL');
+      return Object.assign({
+        name: file.name,
+        type: file.type || 'image',
+        kind: 'image',
+        dataUrl: dataUrl,
+        data: dataUrl.slice(dataUrl.indexOf(',') + 1)
+      }, await imageDimensions(dataUrl));
+    }
+    let content;
+    if (extension === 'pdf') content = await extractPdfText(file);
+    else if (extension === 'docx') content = await extractDocxText(file);
+    else content = await readFile(file, 'readAsText');
+    return { name: file.name, type: extension, kind: 'text', content: String(content || '') };
+  }
+
+  function renderAttachments(){
+    attachmentList.innerHTML = '';
+    attachments.forEach((attachment, index) => {
+      const chip = document.createElement('div');
+      chip.className = 'attachment-chip';
+      if (attachment.kind === 'image') {
+        const thumbnail = document.createElement('img');
+        thumbnail.src = attachment.dataUrl;
+        thumbnail.alt = attachment.name;
+        chip.appendChild(thumbnail);
+      }
+      const name = document.createElement('span');
+      name.className = 'attachment-name';
+      name.textContent = attachment.name;
+      const badge = document.createElement('span');
+      badge.className = 'attachment-type';
+      badge.textContent = attachment.type;
+      chip.append(name, badge);
+      if (attachment.kind === 'text') {
+        const count = document.createElement('span');
+        count.textContent = attachment.content.length.toLocaleString() + ' chars';
+        chip.appendChild(count);
+      }
+      const remove = document.createElement('button');
+      remove.className = 'remove-attachment';
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', 'Remove ' + attachment.name);
+      remove.onclick = () => {
+        attachments.splice(index, 1);
+        renderAttachments();
+      };
+      chip.appendChild(remove);
+      attachmentList.appendChild(chip);
+    });
+  }
+
+  $('#attachmentBtn').onclick = () => attachmentInput.click();
+  attachmentInput.onchange = async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    for (const file of files) {
+      try {
+        attachments.push(await createAttachment(file));
+      } catch(error) {
+        log('Could not read attachment ' + file.name + ': ' + error.message, 'err');
+        showToast('Could not read ' + file.name);
+      }
+    }
+    renderAttachments();
+  };
+
+  function isGeminiCloud(){
+    const cloud = state.engine.cloud || {};
+    return cloud.provider === 'gemini' || String(cloud.key || '').startsWith('AIza');
+  }
+
+  function prepareAttachments(prompt, selectedAttachments, cloudGemini){
+    let attachedText = '';
+    const imageParts = [];
+    selectedAttachments.forEach(attachment => {
+      if (attachment.kind === 'image') {
+        const imageLabel = cloudGemini
+          ? '[Attached Image: ' + attachment.name + ' (' + attachment.width + 'x' + attachment.height + ')]'
+          : state.engine.mode === 'offline'
+            ? '[Attached Image: ' + attachment.name + ' (' + attachment.width + 'x' + attachment.height + ') — local text model cannot view pixels]'
+            : '[Attached Image: ' + attachment.name + ' (' + attachment.width + 'x' + attachment.height + ') — selected cloud model may not support images]';
+        attachedText += imageLabel + '\n\n';
+        if (cloudGemini) imageParts.push({ mimeType: attachment.type, data: attachment.data });
+      } else {
+        attachedText += '[Attached File: ' + attachment.name + ']\n' + attachment.content + '\n\n';
+      }
+    });
+    return { text: attachedText + prompt, imageParts: imageParts };
+  }
+
   promptInput.addEventListener('input', () => {
     promptInput.style.height = 'auto';
     promptInput.style.height = Math.min(promptInput.scrollHeight, 140) + 'px';
@@ -1612,9 +1856,20 @@ const llamaModuleReady = (async () => {
     let chat = activeChat();
     if (!chat) { newChat(); chat = activeChat(); }
 
-    const text = continueMode ? 'Continue the previous code from where it left off.' :
+    const promptText = continueMode ? 'Continue the previous code from where it left off.' :
       (promptOverride !== undefined ? promptOverride : promptInput.value.trim());
-    if (!continueMode && !text) return;
+    const attachmentsForSend = !continueMode && !queueStep && promptOverride === undefined ? attachments.slice() : [];
+    const prepared = prepareAttachments(
+      promptText,
+      attachmentsForSend,
+      state.engine.mode !== 'offline' && isGeminiCloud()
+    );
+    const text = prepared.text;
+    if (!continueMode && !text.trim()) return;
+    if (attachmentsForSend.length) {
+      attachments = [];
+      renderAttachments();
+    }
 
     if (!continueMode) {
       const visiblePrompt = queueStep ? queueStep.prompt : text;
@@ -1654,7 +1909,7 @@ const llamaModuleReady = (async () => {
         if (state.engine.mode === 'offline') {
           output = await generateLocal(generationPrompt, bubble, !!continueMode);
         } else {
-          output = await generateCloud(generationPrompt, bubble);
+          output = await generateCloud(generationPrompt, bubble, prepared.imageParts);
         }
         const generatedHtml = extractHtml(output);
         const previousHtml = queueStep?.previousHtml || '';
