@@ -497,7 +497,7 @@ const llamaModuleReady = (async () => {
   const state = {
     chats: [],
     activeChatId: null,
-    engine: { mode: 'offline', status: 'idle', ctx: null, cloud: {} },
+    engine: { mode: 'offline', status: 'idle', ctx: null, modelPath: null, cloud: {} },
     generating: false,
     lastHtmlComplete: false
   };
@@ -917,6 +917,7 @@ const llamaModuleReady = (async () => {
       try { await currentCtx.release(); } catch(e) {}
     }
     state.engine.ctx = null;
+    state.engine.modelPath = null;
     await llamaModuleReady;
     const plugin = getLlamaPlugin();
     if (typeof initLlama !== 'function') {
@@ -940,6 +941,7 @@ const llamaModuleReady = (async () => {
         cache_type_v: 'q8_0'
       });
       state.engine.ctx = ctx;
+      state.engine.modelPath = modelPath;
       state.engine.status = 'ready';
       setEngineStatus('Local - ready', 'ready');
       await bindTokenListeners(plugin);
@@ -957,7 +959,7 @@ const llamaModuleReady = (async () => {
     if (!state.engine.ctx) { log('No active context — load the model first.', 'warn'); return; }
     log('Quick Ping: sending test prompt…');
     try {
-      const prompt = '<|im_start|>system\nYou are an expert HTML5/CSS/JS developer. Output only complete single-file HTML code.<|im_end|>\n<|im_start|>user\nReply with OK<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n';
+      const prompt = '<|im_start|>system\nYou are an expert HTML5/CSS/JS developer. Output only complete single-file HTML code.<|im_end|>\n<|im_start|>user\nReply with OK<|im_end|>\n<|im_start|>assistant\n' + (modelPathNeedsThinkingPrefix(state.engine.modelPath) ? '<think>\n\n</think>\n' : '');
       const repeatPenalty = Number($('#repeatPenalty').value) || 1.08;
       const repeatLastN = parseInt($('#repeatLastN').value, 10) || 256;
       const result = await state.engine.ctx.completion({
@@ -1045,10 +1047,15 @@ const llamaModuleReady = (async () => {
   /* ============================================================
      Prompt formatting
   ============================================================ */
+  function modelPathNeedsThinkingPrefix(modelPath){
+    return /(?:qwen3|deepseek-r1|qwq)/i.test(modelPath || '');
+  }
+
   function buildChatMLPrompt(userMessage){
     return '<|im_start|>system\nYou are an expert HTML5/CSS/JS developer. Output only complete single-file HTML code.<|im_end|>\n' +
            '<|im_start|>user\n' + userMessage + '<|im_end|>\n' +
-           '<|im_start|>assistant\n<think>\n\n</think>\n';
+           '<|im_start|>assistant\n' +
+           (modelPathNeedsThinkingPrefix(state.engine.modelPath) ? '<think>\n\n</think>\n' : '');
   }
 
   /* ============================================================
