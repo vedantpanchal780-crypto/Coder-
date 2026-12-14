@@ -186,6 +186,15 @@
   }
   .toast.open{opacity:1; transform:translate(-50%,0); pointer-events:auto;}
   .toast span{font-size:12px;}
+  .top-banner-alert{
+    position:fixed; top:0; left:0; right:0; z-index:1000;
+    display:flex; align-items:center; gap:12px; padding:calc(12px + env(safe-area-inset-top,0px)) 14px 12px;
+    background:#39e67d; color:#07150c; box-shadow:0 4px 18px rgba(0,0,0,.4);
+    transform:translateY(-110%); transition:transform .25s ease;
+  }
+  .top-banner-alert.open{transform:translateY(0);}
+  .top-banner-alert strong{flex:1; min-width:0; font-size:14px; line-height:1.4;}
+  .top-banner-alert .btn{flex-shrink:0; color:#07150c; border-color:rgba(7,21,12,.25); background:rgba(7,21,12,.08);}
 
   /* Logs drawer */
   .logs-drawer{
@@ -381,14 +390,14 @@
           <input id="modelPath" value="/sdcard/Download/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf">
         </div>
         <div class="field-row">
-          <div class="field"><label>Context (n_ctx)</label><input id="nCtx" value="1024" readonly></div>
+          <div class="field"><label>Context (n_ctx)</label><input id="nCtx" value="2048" readonly></div>
           <div class="field"><label>Threads (n_threads)</label><input id="nThreads" value="4" readonly></div>
         </div>
         <div class="field-row">
           <div class="field"><label>Repeat penalty</label><input id="repeatPenalty" value="1.15"></div>
           <div class="field"><label>Repeat last n</label><input id="repeatLastN" value="256"></div>
         </div>
-        <div class="hint">The local model uses a 1024-token context and 4 threads. Keep prompts concise to leave room for generated code.</div>
+        <div class="hint">The local model uses a 2048-token context and 4 threads. Keep prompts concise to leave room for generated code.</div>
         <div class="hint" id="offlineStatusHint">Not loaded yet.</div>
       </div>
       <div class="modal-pane" id="mpane-cloud">
@@ -438,6 +447,7 @@
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"><span id="toastText"></span><button class="btn" id="copyFullHtmlBtn" style="display:none;">Copy Full HTML</button></div>
+<div class="top-banner-alert" id="completionAlert" role="alert" aria-live="assertive"><strong id="completionAlertText"></strong><button class="btn" id="dismissCompletionAlert" aria-label="Dismiss alert">Dismiss</button></div>
 
 <input type="file" id="fileBrowseInput" accept=".gguf" style="display:none;">
 
@@ -519,49 +529,41 @@ const llamaModuleReady = (async () => {
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => $('#toast').classList.remove('open'), 6000);
   }
-  async function notifyDone(title, body){
-    try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch(e){ log('Vibration unavailable: ' + e.message, 'warn'); }
+  let completionAudioContext = null;
+  async function resumeCompletionAudio(){
     try {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       if (AudioContextClass) {
-        const audio = new AudioContextClass();
-        await audio.resume();
-        [523.25, 659.25].forEach((frequency, index) => {
+        if (!completionAudioContext) completionAudioContext = new AudioContextClass();
+        if (completionAudioContext.state !== 'running') await completionAudioContext.resume();
+      }
+    } catch(e){ log('Completion sound unavailable: ' + e.message, 'warn'); }
+  }
+  $('#dismissCompletionAlert').onclick = () => $('#completionAlert').classList.remove('open');
+  async function notifyDone(title, body){
+    $('#completionAlertText').textContent = body ? title + ' — ' + body : title;
+    $('#completionAlert').classList.add('open');
+    try { if (navigator.vibrate) navigator.vibrate([300, 150, 300]); } catch(e){ log('Vibration unavailable: ' + e.message, 'warn'); }
+    try {
+      if (completionAudioContext) {
+        const audio = completionAudioContext;
+        if (audio.state !== 'running') await audio.resume();
+        [523.25, 659.25, 783.99].forEach((frequency, index) => {
           const start = audio.currentTime + index * 0.2;
           const oscillator = audio.createOscillator();
           const gain = audio.createGain();
           oscillator.type = 'sine';
           oscillator.frequency.value = frequency;
           gain.gain.setValueAtTime(0.0001, start);
-          gain.gain.exponentialRampToValueAtTime(0.12, start + 0.025);
+          gain.gain.exponentialRampToValueAtTime(0.4, start + 0.025);
           gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.18);
           oscillator.connect(gain);
           gain.connect(audio.destination);
           oscillator.start(start);
           oscillator.stop(start + 0.19);
         });
-        setTimeout(() => audio.close(), 700);
       }
     } catch(e){ log('Completion sound unavailable: ' + e.message, 'warn'); }
-    let notified = false;
-    try {
-      if ('Notification' in window) {
-        let permission = Notification.permission;
-        if (permission === 'default') permission = await Notification.requestPermission();
-        if (permission === 'granted') {
-          new Notification(title, { body: body });
-          notified = true;
-        }
-      }
-    } catch(e){ log('Browser notification unavailable: ' + e.message, 'warn'); }
-    if (!notified) {
-      try {
-        const localNotifications = window.Capacitor?.Plugins?.LocalNotifications;
-        if (localNotifications?.schedule) {
-          await localNotifications.schedule({ notifications: [{ id: Date.now() % 2147483647, title: title, body: body }] });
-        }
-      } catch(e){ log('Capacitor notification unavailable: ' + e.message, 'warn'); }
-    }
   }
 
   /* ============================================================
@@ -784,7 +786,7 @@ const llamaModuleReady = (async () => {
       log('LlamaCpp plugin not detected (running outside Capacitor / plugin not installed).', 'warn');
     }
     loadStore();
-    $('#nCtx').value = '1024';
+    $('#nCtx').value = '2048';
     $('#nThreads').value = '4';
     if (!state.chats.length) newChat(); else { renderChatList(); renderMessages(); renderCode(); renderPreview(); }
   });
@@ -868,7 +870,7 @@ const llamaModuleReady = (async () => {
     try {
       const ctx = await initLlama({
         model: modelPath,
-        n_ctx: 1024,
+        n_ctx: 2048,
         n_batch: 128,
         n_threads: 4,
         use_mmap: true,
@@ -1143,18 +1145,29 @@ const llamaModuleReady = (async () => {
     return htmlMatch ? htmlMatch[0].trim() : clean;
   }
   function preparePreviewHtml(html){
-    const safety = '<style>body{margin:0;overflow:hidden}</style><script>(function(){' +
-      'function showError(message){function add(){if(!document.body)return;' +
-      'var banner=document.getElementById("__preview_error");if(!banner){banner=document.createElement("div");' +
-      'banner.id="__preview_error";banner.style.cssText="position:fixed;top:0;left:0;right:0;z-index:2147483647;' +
-      'padding:7px 10px;background:#7f1d1d;color:#fff;font:12px/1.4 monospace;white-space:pre-wrap;max-height:25vh;overflow:auto";' +
-      'document.body.appendChild(banner)}banner.textContent="Preview error: "+String(message).slice(0,500)}' +
-      'if(document.body)add();else document.addEventListener("DOMContentLoaded",add,{once:true})}' +
-      'window.addEventListener("error",function(event){showError(event.message||"Script failed to run")});' +
-      'document.addEventListener("DOMContentLoaded",function(){if(!document.body)return;' +
-      'document.body.style.margin="0";document.body.style.overflow="hidden";' +
-      'var style=getComputedStyle(document.body);if((style.backgroundColor==="rgba(0, 0, 0, 0)"||style.backgroundColor==="transparent")&&style.backgroundImage==="none")' +
-      'document.body.style.background="#0d111a"});})();<' + '/script>';
+    const errorHandler = [
+      '(function(){',
+      'function showError(message){',
+      'function addBanner(){',
+      'if(!document.body)return;',
+      'var banner=document.getElementById("__preview_error");',
+      'if(!banner){banner=document.createElement("div");banner.id="__preview_error";',
+      'banner.style.cssText="position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:7px 10px;background:#7f1d1d;color:#fff;font:12px/1.4 monospace;white-space:pre-wrap;max-height:25vh;overflow:auto";',
+      'document.body.appendChild(banner);}',
+      'banner.textContent="Preview error: "+String(message).slice(0,500);',
+      '}',
+      'if(document.body)addBanner();else document.addEventListener("DOMContentLoaded",addBanner,{once:true});',
+      '}',
+      'window.addEventListener("error",function(event){showError(event.message||"Script failed to run");});',
+      'document.addEventListener("DOMContentLoaded",function(){',
+      'if(!document.body)return;',
+      'document.body.style.margin="0";document.body.style.overflow="hidden";',
+      'var style=getComputedStyle(document.body);',
+      'if((style.backgroundColor==="rgba(0, 0, 0, 0)"||style.backgroundColor==="transparent")&&style.backgroundImage==="none"){document.body.style.background="#0d111a";}',
+      '});',
+      '})();'
+    ].join('');
+    const safety = '<style>body{margin:0;overflow:hidden}</style><script>' + errorHandler + '<' + '/script>';
     if (/<head\b[^>]*>/i.test(html)) return html.replace(/<head\b[^>]*>/i, match => match + safety);
     if (/<html\b[^>]*>/i.test(html)) return html.replace(/<html\b[^>]*>/i, match => match + '<head>' + safety + '</head>');
     return '<!doctype html><html><head>' + safety + '</head><body>' + html + '</body></html>';
@@ -1174,10 +1187,11 @@ const llamaModuleReady = (async () => {
   function renderPreview(){
     const chat = activeChat();
     const frame = $('#previewFrame');
-    const html = chat ? extractHtml(chat.lastHtml) : '';
-    frame.srcdoc = html
-      ? preparePreviewHtml(html)
+    const sourceHtml = chat ? extractHtml(chat.lastHtml) : '';
+    const cleanHtml = sourceHtml
+      ? preparePreviewHtml(sourceHtml)
       : '<body style="font-family:sans-serif;color:#888;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">No code generated yet</body>';
+    frame.srcdoc = cleanHtml;
   }
   $('#refreshPreview').onclick = renderPreview;
   $('#copyCodeBtn').onclick = () => copyToClipboard($('#codeView').textContent, 'Code copied');
@@ -1211,36 +1225,52 @@ const llamaModuleReady = (async () => {
     }
 
     let filesystem = capacitor?.Plugins?.Filesystem;
-    try {
-      if (!filesystem && capacitor?.registerPlugin) filesystem = capacitor.registerPlugin('Filesystem');
-    } catch(e){ log('Capacitor Filesystem unavailable: ' + e.message, 'warn'); }
+    let nativeFileUri = null;
+    let nativeSaved = false;
+    let savedDirectory = '';
     if (filesystem?.writeFile) {
-      const nativeFilename = 'CodeQueue_' + Date.now() + '.html';
-      const directory = filesystem.Directory || {};
-      const destinations = [];
-      if (directory.Download) destinations.push({ value: directory.Download, label: 'Downloads' });
-      if (directory.Documents) destinations.push({ value: directory.Documents, label: 'Documents' });
-      if (!destinations.some(destination => destination.label === 'Downloads')) destinations.push({ value: 'DOWNLOADS', label: 'Downloads' });
-      if (!destinations.some(destination => destination.label === 'Documents')) destinations.push({ value: 'DOCUMENTS', label: 'Documents' });
-      for (const destination of destinations) {
+      for (const directory of ['DOCUMENTS', 'DOWNLOADS']) {
+        let result;
         try {
-          await filesystem.writeFile({ path: nativeFilename, data: cleanHtml, directory: destination.value, recursive: true });
-          showToast('Saved ' + nativeFilename + ' to ' + destination.label);
-          log('Saved ' + nativeFilename + ' to ' + destination.label, 'ok');
-          return;
-        } catch(e){ log('Could not save to ' + destination.label + ': ' + e.message, 'warn'); }
+          result = await filesystem.writeFile({
+            path: filename,
+            data: cleanHtml,
+            directory: directory,
+            encoding: 'utf8'
+          });
+          nativeSaved = true;
+          savedDirectory = directory.toLowerCase();
+          nativeFileUri = result?.uri || result?.path || null;
+          break;
+        } catch(e){ log('Could not save to ' + directory.toLowerCase() + ': ' + e.message, 'warn'); }
       }
+    }
+    if (nativeSaved && nativeFileUri) {
+      try {
+        const share = capacitor?.Plugins?.Share;
+        if (share?.share) {
+          await share.share({ title: filename, url: nativeFileUri });
+          showToast('Saved and shared ' + filename);
+          log('Saved and shared ' + filename, 'ok');
+          return;
+        }
+      } catch(e){ log('Native share sheet unavailable: ' + e.message, 'warn'); }
     }
     try {
       if (navigator.share && typeof File === 'function') {
-        const file = new File([cleanHtml], 'game.html', { type: 'text/html' });
-        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+        const file = new File([cleanHtml], filename, { type: 'text/html' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
           await navigator.share({ files: [file], title: filename });
-          showToast('Shared ' + filename);
+          showToast((nativeSaved ? 'Saved and shared ' : 'Shared ') + filename);
           return;
         }
       }
     } catch(e){ log('File sharing unavailable: ' + e.message, 'warn'); }
+    if (nativeSaved) {
+      showToast('Saved ' + filename + ' to ' + savedDirectory);
+      log('Saved ' + filename + ' to ' + savedDirectory, 'ok');
+      return;
+    }
     const link = document.createElement('a');
     link.href = 'data:text/html;charset=utf-8,' + encodeURIComponent(cleanHtml);
     link.download = filename;
@@ -1298,8 +1328,8 @@ const llamaModuleReady = (async () => {
   promptInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
   });
-  $('#sendBtn').onclick = () => sendMessage();
-  $('#continueBtn').onclick = () => sendMessage(true);
+  $('#sendBtn').onclick = () => { resumeCompletionAudio(); sendMessage(); };
+  $('#continueBtn').onclick = () => { resumeCompletionAudio(); sendMessage(true); };
   $('#queueBtn').onclick = () => $('#queueOverlay').classList.add('open');
   $('#closeQueueBtn').onclick = () => $('#queueOverlay').classList.remove('open');
   $('#stopQueueBtn').onclick = () => {
@@ -1365,7 +1395,7 @@ const llamaModuleReady = (async () => {
   $('#queueItemInput').addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); $('#addQueueItemBtn').click(); }
   });
-  $('#startQueueBtn').onclick = runBatchQueue;
+  $('#startQueueBtn').onclick = () => { resumeCompletionAudio(); runBatchQueue(); };
   renderQueueItems();
 
   function compactHtmlForContext(html){
@@ -1392,20 +1422,22 @@ const llamaModuleReady = (async () => {
         if (stopQueueRequested) break;
         const stepPrompt = prompts[index];
         let requestPrompt = stepPrompt;
-        if (index > 0) {
-          let currentHtml = activeChat()?.lastHtml || '';
+        const previousHtml = activeChat()?.lastHtml || '';
+        if (previousHtml) {
+          let currentHtml = previousHtml;
           if (state.engine.mode === 'offline' && currentHtml.length > 2400) {
             currentHtml = compactHtmlForContext(currentHtml);
             log('Trimmed comments and blank lines from batch context (' + currentHtml.length + ' chars).', 'info');
           }
-          requestPrompt = 'Update this existing HTML file with this change: ' + stepPrompt +
-            '. Keep all existing working features and output the complete updated single-file HTML.\n\n' + currentHtml;
+          requestPrompt = 'Modify the HTML below to add: ' + stepPrompt +
+            '. You MUST preserve all existing canvas, CSS, controls, and game logic—output the FULL complete HTML from <!DOCTYPE html> to </html> with no placeholders or omissions.\n\n' + currentHtml;
         }
         $('#queueStatus').textContent = 'Running step ' + (index + 1) + ' of ' + total + '…';
         const succeeded = await sendMessage(false, requestPrompt, {
           index: index + 1,
           total: total,
-          prompt: stepPrompt
+          prompt: stepPrompt,
+          previousHtml: previousHtml
         });
         if (!succeeded) {
           $('#queueStatus').textContent = 'Queue stopped because step ' + (index + 1) + ' failed.';
@@ -1423,6 +1455,7 @@ const llamaModuleReady = (async () => {
   }
 
   async function sendMessage(continueMode, promptOverride, queueStep){
+    resumeCompletionAudio();
     if (state.generating || (queueRunning && !queueStep)) return false;
     let chat = activeChat();
     if (!chat) { newChat(); chat = activeChat(); }
@@ -1462,13 +1495,30 @@ const llamaModuleReady = (async () => {
 
     try {
       let output;
-      if (state.engine.mode === 'offline') {
-        output = await generateLocal(text, bubble, !!continueMode);
-      } else {
-        output = await generateCloud(text, bubble);
+      let attempt = 0;
+      let generationPrompt = text;
+      while (true) {
+        if (state.engine.mode === 'offline') {
+          output = await generateLocal(generationPrompt, bubble, !!continueMode);
+        } else {
+          output = await generateCloud(generationPrompt, bubble);
+        }
+        const generatedHtml = extractHtml(output);
+        const previousHtml = queueStep?.previousHtml || '';
+        if (queueStep && attempt === 0 && previousHtml.length &&
+            generatedHtml.length < previousHtml.length * 0.6) {
+          attempt++;
+          log('Batch step ' + queueStep.index + ' returned ' + generatedHtml.length +
+            ' chars versus ' + previousHtml.length + ' previously; retrying once.', 'warn');
+          chat.lastHtml = previousHtml;
+          generationPrompt = text + '\n\nYour previous response was much shorter than the existing HTML. Retry this update and preserve all existing content and behavior. Output the full complete HTML document with no omissions.';
+          bubble.textContent = 'Retrying short HTML response…';
+          continue;
+        }
+        break;
       }
       placeholderMsg.content = output;
-      liveUpdateCodeAndPreview(chat.lastHtml || output);
+      liveUpdateCodeAndPreview(output);
       renderPreview();
       renderFiles();
       finishGenerationProgress(true);
@@ -1477,7 +1527,7 @@ const llamaModuleReady = (async () => {
         chat.generatedFiles.push({ name: 'v' + queueStep.index + '.html', html: chat.lastHtml, prompt: queueStep.prompt });
         renderFiles();
         saveStore();
-        notifyDone('Step ' + queueStep.index + '/' + queueStep.total + ' Complete', queueStep.prompt);
+        notifyDone('Step ' + queueStep.index + '/' + queueStep.total + ' Complete', 'v' + queueStep.index + '.html ready');
       } else {
         notifyDone('Build Complete', text);
       }
@@ -1487,6 +1537,12 @@ const llamaModuleReady = (async () => {
       return true;
     } catch(e){
       finishGenerationProgress(false);
+      if (queueStep?.previousHtml) {
+        chat.lastHtml = queueStep.previousHtml;
+        renderCode();
+        renderPreview();
+        renderFiles();
+      }
       placeholderMsg.content = 'Error: ' + (e && e.message ? e.message : String(e));
       bubble.textContent = placeholderMsg.content;
       bubble.style.color = 'var(--err)';
