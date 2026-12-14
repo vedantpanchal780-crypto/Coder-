@@ -178,6 +178,14 @@
   }
   .file-row .fname{flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
   .file-row .fsize{color:var(--faint); font-size:11px;}
+  .toast{
+    position:fixed; left:50%; bottom:20px; transform:translate(-50%,20px); z-index:150;
+    display:flex; align-items:center; gap:10px; max-width:calc(100vw - 24px); padding:10px 12px;
+    border:1px solid var(--border); border-radius:9px; background:var(--panel); color:var(--text);
+    opacity:0; pointer-events:none; transition:opacity .2s ease, transform .2s ease;
+  }
+  .toast.open{opacity:1; transform:translate(-50%,0); pointer-events:auto;}
+  .toast span{font-size:12px;}
 
   /* Logs drawer */
   .logs-drawer{
@@ -291,6 +299,7 @@
         </div>
         <div class="composer-row">
           <textarea id="promptInput" rows="1" placeholder="Describe the app or paste a change request… (Shift+Enter for newline)"></textarea>
+          <button class="btn" id="queueBtn">Queue</button>
           <button class="btn primary" id="sendBtn">Send</button>
         </div>
         <div class="composer-tools">
@@ -334,7 +343,11 @@
           <pre id="codeView"></pre>
         </div>
         <div class="pane" id="pane-files">
-          <div class="pane-bar"><span style="font-size:12px;color:var(--muted);">Session files</span></div>
+          <div class="pane-bar">
+            <span style="font-size:12px;color:var(--muted);">Session files</span>
+            <div class="grow"></div>
+            <button class="btn primary" id="exportFilesBtn">Download / Export</button>
+          </div>
           <div class="file-list" id="fileList"></div>
         </div>
       </div>
@@ -400,6 +413,31 @@
     </div>
   </div>
 </div>
+
+<div class="overlay" id="queueOverlay">
+  <div class="modal">
+    <div class="modal-head"><span class="grow">Batch Prompt Queue</span><button class="btn ghost" id="closeQueueBtn">✕</button></div>
+    <div class="modal-body">
+      <div class="field">
+        <label>Paste prompts (separate with --- or numbered lines)</label>
+        <textarea id="queuePaste" rows="5" style="width:100%;resize:vertical;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:7px;padding:9px 10px;font:13px var(--sans);" placeholder="Build a base app&#10;---&#10;Add a score counter"></textarea>
+        <button class="btn" id="parseQueueBtn" style="margin-top:7px;">Add pasted prompts</button>
+      </div>
+      <div class="field">
+        <label>Add one prompt</label>
+        <div style="display:flex;gap:8px;"><input id="queueItemInput" placeholder="Describe one update"><button class="btn" id="addQueueItemBtn">Add</button></div>
+      </div>
+      <div class="field"><label>Queue items (<span id="queueCount">0</span>/20)</label><div id="queueItems" class="file-list" style="padding:0;max-height:180px;"></div></div>
+      <div class="hint" id="queueStatus">Prompts run sequentially; each completed version is saved in Files.</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn primary" id="startQueueBtn">Start Queue</button>
+      <button class="btn danger" id="stopQueueBtn" disabled>Stop Queue</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"><span id="toastText"></span><button class="btn" id="copyFullHtmlBtn" style="display:none;">Copy Full HTML</button></div>
 
 <input type="file" id="fileBrowseInput" accept=".gguf" style="display:none;">
 
@@ -470,6 +508,60 @@ const llamaModuleReady = (async () => {
     ta.value = text; document.body.appendChild(ta); ta.select();
     try { document.execCommand('copy'); log(okMsg || 'Copied', 'ok'); } catch(e){ log('Copy failed: ' + e.message, 'err'); }
     document.body.removeChild(ta);
+  }
+  let toastTimer = null;
+  function showToast(message, copyHtml){
+    $('#toastText').textContent = message;
+    const copyButton = $('#copyFullHtmlBtn');
+    copyButton.style.display = copyHtml ? 'inline-flex' : 'none';
+    copyButton.onclick = copyHtml ? () => copyToClipboard(copyHtml, 'Full HTML copied') : null;
+    $('#toast').classList.add('open');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => $('#toast').classList.remove('open'), 6000);
+  }
+  async function notifyDone(title, body){
+    try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch(e){ log('Vibration unavailable: ' + e.message, 'warn'); }
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        const audio = new AudioContextClass();
+        await audio.resume();
+        [523.25, 659.25].forEach((frequency, index) => {
+          const start = audio.currentTime + index * 0.2;
+          const oscillator = audio.createOscillator();
+          const gain = audio.createGain();
+          oscillator.type = 'sine';
+          oscillator.frequency.value = frequency;
+          gain.gain.setValueAtTime(0.0001, start);
+          gain.gain.exponentialRampToValueAtTime(0.12, start + 0.025);
+          gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.18);
+          oscillator.connect(gain);
+          gain.connect(audio.destination);
+          oscillator.start(start);
+          oscillator.stop(start + 0.19);
+        });
+        setTimeout(() => audio.close(), 700);
+      }
+    } catch(e){ log('Completion sound unavailable: ' + e.message, 'warn'); }
+    let notified = false;
+    try {
+      if ('Notification' in window) {
+        let permission = Notification.permission;
+        if (permission === 'default') permission = await Notification.requestPermission();
+        if (permission === 'granted') {
+          new Notification(title, { body: body });
+          notified = true;
+        }
+      }
+    } catch(e){ log('Browser notification unavailable: ' + e.message, 'warn'); }
+    if (!notified) {
+      try {
+        const localNotifications = window.Capacitor?.Plugins?.LocalNotifications;
+        if (localNotifications?.schedule) {
+          await localNotifications.schedule({ notifications: [{ id: Date.now() % 2147483647, title: title, body: body }] });
+        }
+      } catch(e){ log('Capacitor notification unavailable: ' + e.message, 'warn'); }
+    }
   }
 
   /* ============================================================
@@ -710,6 +802,7 @@ const llamaModuleReady = (async () => {
   let progressStartTime = 0;
   let progressTokenCount = 0;
   let progressMaxTokens = 1024;
+  let completionInProgress = false;
 
   /* Repetition-loop guard: looks at the tail of the buffer for a short
      chunk that has just repeated several times in a row. Native
@@ -859,6 +952,7 @@ const llamaModuleReady = (async () => {
     streamTokenCount = 0;
     streamStartTime = performance.now();
     progressTokenCount = 0;
+    completionInProgress = true;
     assistantBubble.textContent = streamBuffer;
     completionCallbackSeen = false;
     let loopStopped = false;
@@ -903,6 +997,7 @@ const llamaModuleReady = (async () => {
         updateSpeed();
       }
     } finally {
+      completionInProgress = false;
       if (codeFlushTimer) clearInterval(codeFlushTimer);
       codeFlushTimer = null;
       assistantBubble.textContent = streamBuffer;
@@ -927,27 +1022,33 @@ const llamaModuleReady = (async () => {
     return ((performance.now() - progressStartTime) / 1000).toFixed(1);
   }
   function updateGenerationProgress(){
-    const elapsed = elapsedSeconds();
+    const elapsed = (performance.now() - progressStartTime) / 1000;
     const progress = $('#generationProgress');
     const fill = $('#generationProgressFill');
-    if (progressTokenCount === 0) {
+    if (completionInProgress && progressTokenCount === 0) {
+      const pct = elapsed <= 12
+        ? Math.min(10, (elapsed / 12) * 10)
+        : Math.min(92, 10 + (((elapsed - 12) * 2.5) / progressMaxTokens) * 82);
       progress.classList.add('warming');
-      fill.style.width = '15%';
-      $('#generationProgressText').textContent = 'Reading prompt & warming up... (' + elapsed + 's)';
+      fill.style.width = pct + '%';
+      progress.classList.remove('warming');
+      $('#generationProgressText').textContent = elapsed <= 12
+        ? 'Reading prompt... (' + elapsed.toFixed(1) + 's)'
+        : 'Generating game code... ~' + Math.round(pct) + '% (' + elapsed.toFixed(1) + 's elapsed)';
       return;
     }
     progress.classList.remove('warming');
-    const pct = Math.min(98, Math.round((progressTokenCount / progressMaxTokens) * 100));
+    const pct = Math.min(92, Math.round((progressTokenCount / progressMaxTokens) * 100));
     fill.style.width = pct + '%';
     $('#generationProgressText').textContent =
-      'Generating... ' + pct + '% (' + progressTokenCount + '/' + progressMaxTokens + ' tok • ' + elapsed + 's)';
+      'Generating game code... ' + pct + '% (' + progressTokenCount + '/' + progressMaxTokens + ' tok • ' + elapsed.toFixed(1) + 's elapsed)';
   }
   function startGenerationProgress(maxTokens){
     if (progressTimer) clearInterval(progressTimer);
     if (progressHideTimer) clearTimeout(progressHideTimer);
     progressStartTime = performance.now();
     progressTokenCount = 0;
-    progressMaxTokens = maxTokens;
+    progressMaxTokens = Math.min(maxTokens, 600);
     const progress = $('#generationProgress');
     progress.classList.add('active', 'warming');
     progress.classList.remove('done', 'fading');
@@ -966,7 +1067,13 @@ const llamaModuleReady = (async () => {
     progress.classList.remove('warming');
     progress.classList.add('done');
     $('#generationProgressFill').style.width = '100%';
-    $('#generationProgressText').textContent = 'Done in ' + elapsedSeconds() + 's';
+    const elapsed = Math.max((performance.now() - progressStartTime) / 1000, 0.01);
+    const tokens = progressTokenCount;
+    const speed = tokens / elapsed;
+    $('#tokCount').textContent = tokens;
+    $('#tokSpeed').textContent = speed.toFixed(1);
+    $('#generationProgressText').textContent =
+      'Complete — ' + tokens + ' tokens · ' + speed.toFixed(1) + ' tok/s · ' + elapsed.toFixed(1) + 's';
     progressHideTimer = setTimeout(() => {
       progress.classList.add('fading');
       progressHideTimer = setTimeout(() => {
@@ -1028,11 +1135,29 @@ const llamaModuleReady = (async () => {
      Code extraction + live preview
   ============================================================ */
   function extractHtml(text){
-    const fence = text.match(/```(?:html)?\s*([\s\S]*?)```/i);
-    if (fence) return fence[1].trim();
-    const docMatch = text.match(/<!DOCTYPE[\s\S]*<\/html>/i) || text.match(/<html[\s\S]*<\/html>/i);
-    if (docMatch) return docMatch[0];
-    return text;
+    let clean = String(text || '').trim();
+    clean = clean.replace(/^```(?:html)?[ \t]*\r?\n?/i, '').replace(/\r?\n?```[ \t]*$/, '').trim();
+    const docMatch = clean.match(/<!doctype\b[^>]*>[\s\S]*?<\/html\s*>/i);
+    if (docMatch) return docMatch[0].trim();
+    const htmlMatch = clean.match(/<html\b[\s\S]*?<\/html\s*>/i);
+    return htmlMatch ? htmlMatch[0].trim() : clean;
+  }
+  function preparePreviewHtml(html){
+    const safety = '<style>body{margin:0;overflow:hidden}</style><script>(function(){' +
+      'function showError(message){function add(){if(!document.body)return;' +
+      'var banner=document.getElementById("__preview_error");if(!banner){banner=document.createElement("div");' +
+      'banner.id="__preview_error";banner.style.cssText="position:fixed;top:0;left:0;right:0;z-index:2147483647;' +
+      'padding:7px 10px;background:#7f1d1d;color:#fff;font:12px/1.4 monospace;white-space:pre-wrap;max-height:25vh;overflow:auto";' +
+      'document.body.appendChild(banner)}banner.textContent="Preview error: "+String(message).slice(0,500)}' +
+      'if(document.body)add();else document.addEventListener("DOMContentLoaded",add,{once:true})}' +
+      'window.addEventListener("error",function(event){showError(event.message||"Script failed to run")});' +
+      'document.addEventListener("DOMContentLoaded",function(){if(!document.body)return;' +
+      'document.body.style.margin="0";document.body.style.overflow="hidden";' +
+      'var style=getComputedStyle(document.body);if((style.backgroundColor==="rgba(0, 0, 0, 0)"||style.backgroundColor==="transparent")&&style.backgroundImage==="none")' +
+      'document.body.style.background="#0d111a"});})();<' + '/script>';
+    if (/<head\b[^>]*>/i.test(html)) return html.replace(/<head\b[^>]*>/i, match => match + safety);
+    if (/<html\b[^>]*>/i.test(html)) return html.replace(/<html\b[^>]*>/i, match => match + '<head>' + safety + '</head>');
+    return '<!doctype html><html><head>' + safety + '</head><body>' + html + '</body></html>';
   }
   function liveUpdateCodeAndPreview(raw){
     const html = extractHtml(raw);
@@ -1044,28 +1169,87 @@ const llamaModuleReady = (async () => {
   }
   function renderCode(){
     const chat = activeChat();
-    $('#codeView').textContent = chat ? chat.lastHtml : '';
+    $('#codeView').textContent = chat ? extractHtml(chat.lastHtml) : '';
   }
   function renderPreview(){
     const chat = activeChat();
     const frame = $('#previewFrame');
-    const html = chat ? chat.lastHtml : '';
-    frame.srcdoc = html || '<body style="font-family:sans-serif;color:#888;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">No code generated yet</body>';
+    const html = chat ? extractHtml(chat.lastHtml) : '';
+    frame.srcdoc = html
+      ? preparePreviewHtml(html)
+      : '<body style="font-family:sans-serif;color:#888;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">No code generated yet</body>';
   }
   $('#refreshPreview').onclick = renderPreview;
   $('#copyCodeBtn').onclick = () => copyToClipboard($('#codeView').textContent, 'Code copied');
   $('#downloadCodeBtn').onclick = () => {
     const chat = activeChat();
-    const html = chat ? chat.lastHtml : '';
-    if (!html) { log('Nothing to download yet.', 'warn'); return; }
-    const blob = new Blob([html], { type: 'text/html' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = (chat.title || 'app').replace(/[^a-z0-9-_]+/gi, '_') + '.html';
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    renderFiles();
-    log('Downloaded ' + a.download, 'ok');
+    if (chat?.lastHtml) exportHtml(chat.lastHtml, (chat.title || 'app').replace(/[^a-z0-9-_]+/gi, '_') + '.html');
+    else log('Nothing to download yet.', 'warn');
   };
+  $('#exportFilesBtn').onclick = () => {
+    const chat = activeChat();
+    if (chat?.lastHtml) exportHtml(chat.lastHtml, (chat.title || 'app').replace(/[^a-z0-9-_]+/gi, '_') + '.html');
+    else log('Nothing to export yet.', 'warn');
+  };
+  async function exportHtml(html, filename){
+    const cleanHtml = extractHtml(html);
+    const capacitor = window.Capacitor;
+    const android = /Android/i.test(navigator.userAgent) &&
+      (!!capacitor?.isNativePlatform?.() || /;\s*wv\)|Version\/[\d.]+.*Chrome/i.test(navigator.userAgent));
+    if (!android) {
+      const url = URL.createObjectURL(new Blob([cleanHtml], { type: 'text/html' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Downloaded ' + filename);
+      log('Downloaded ' + filename, 'ok');
+      return;
+    }
+
+    let filesystem = capacitor?.Plugins?.Filesystem;
+    try {
+      if (!filesystem && capacitor?.registerPlugin) filesystem = capacitor.registerPlugin('Filesystem');
+    } catch(e){ log('Capacitor Filesystem unavailable: ' + e.message, 'warn'); }
+    if (filesystem?.writeFile) {
+      const nativeFilename = 'CodeQueue_' + Date.now() + '.html';
+      const directory = filesystem.Directory || {};
+      const destinations = [];
+      if (directory.Download) destinations.push({ value: directory.Download, label: 'Downloads' });
+      if (directory.Documents) destinations.push({ value: directory.Documents, label: 'Documents' });
+      if (!destinations.some(destination => destination.label === 'Downloads')) destinations.push({ value: 'DOWNLOADS', label: 'Downloads' });
+      if (!destinations.some(destination => destination.label === 'Documents')) destinations.push({ value: 'DOCUMENTS', label: 'Documents' });
+      for (const destination of destinations) {
+        try {
+          await filesystem.writeFile({ path: nativeFilename, data: cleanHtml, directory: destination.value, recursive: true });
+          showToast('Saved ' + nativeFilename + ' to ' + destination.label);
+          log('Saved ' + nativeFilename + ' to ' + destination.label, 'ok');
+          return;
+        } catch(e){ log('Could not save to ' + destination.label + ': ' + e.message, 'warn'); }
+      }
+    }
+    try {
+      if (navigator.share && typeof File === 'function') {
+        const file = new File([cleanHtml], 'game.html', { type: 'text/html' });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: filename });
+          showToast('Shared ' + filename);
+          return;
+        }
+      }
+    } catch(e){ log('File sharing unavailable: ' + e.message, 'warn'); }
+    const link = document.createElement('a');
+    link.href = 'data:text/html;charset=utf-8,' + encodeURIComponent(cleanHtml);
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    showToast('Export fallback for ' + filename + '. Use Copy Full HTML if it did not save.', cleanHtml);
+    log('Used data URL export fallback for ' + filename, 'warn');
+  }
   function renderFiles(){
     const chat = activeChat();
     const list = $('#fileList');
@@ -1074,11 +1258,24 @@ const llamaModuleReady = (async () => {
       list.innerHTML = '<div class="hint" style="padding:10px;">No files generated in this chat yet.</div>';
       return;
     }
-    const row = document.createElement('div');
-    row.className = 'file-row';
-    row.innerHTML = '<span class="fname">' + escapeHtml((chat.title || 'app') + '.html') + '</span>' +
-                     '<span class="fsize">' + (chat.lastHtml.length / 1024).toFixed(1) + ' KB</span>';
-    list.appendChild(row);
+    const files = [{ name: (chat.title || 'app') + '.html', html: chat.lastHtml }]
+      .concat((chat.generatedFiles || []).slice().reverse());
+    files.forEach(file => {
+      const row = document.createElement('div');
+      row.className = 'file-row';
+      const name = document.createElement('span');
+      name.className = 'fname';
+      name.textContent = file.name;
+      const size = document.createElement('span');
+      size.className = 'fsize';
+      size.textContent = (file.html.length / 1024).toFixed(1) + ' KB';
+      const download = document.createElement('button');
+      download.className = 'btn ghost';
+      download.textContent = 'Export';
+      download.onclick = () => exportHtml(file.html, file.name);
+      row.append(name, size, download);
+      list.appendChild(row);
+    });
   }
   $$('.tab').forEach(tab => {
     if (tab.dataset.pane === 'files') {
@@ -1091,6 +1288,9 @@ const llamaModuleReady = (async () => {
      Send flow
   ============================================================ */
   const promptInput = $('#promptInput');
+  let queuedPrompts = [];
+  let queueRunning = false;
+  let stopQueueRequested = false;
   promptInput.addEventListener('input', () => {
     promptInput.style.height = 'auto';
     promptInput.style.height = Math.min(promptInput.scrollHeight, 140) + 'px';
@@ -1100,20 +1300,145 @@ const llamaModuleReady = (async () => {
   });
   $('#sendBtn').onclick = () => sendMessage();
   $('#continueBtn').onclick = () => sendMessage(true);
+  $('#queueBtn').onclick = () => $('#queueOverlay').classList.add('open');
+  $('#closeQueueBtn').onclick = () => $('#queueOverlay').classList.remove('open');
+  $('#stopQueueBtn').onclick = () => {
+    stopQueueRequested = true;
+    $('#queueStatus').textContent = 'Stopping after the current generation finishes…';
+  };
+  function renderQueueItems(){
+    const list = $('#queueItems');
+    list.innerHTML = '';
+    queuedPrompts.forEach((prompt, index) => {
+      const row = document.createElement('div');
+      row.className = 'file-row';
+      const text = document.createElement('span');
+      text.className = 'fname';
+      text.textContent = (index + 1) + '. ' + prompt;
+      const remove = document.createElement('button');
+      remove.className = 'btn ghost';
+      remove.textContent = 'Remove';
+      remove.disabled = queueRunning;
+      remove.onclick = () => { queuedPrompts.splice(index, 1); renderQueueItems(); };
+      row.append(text, remove);
+      list.appendChild(row);
+    });
+    $('#queueCount').textContent = queuedPrompts.length;
+    $('#startQueueBtn').disabled = queueRunning || !queuedPrompts.length;
+    $('#queueItemInput').disabled = queueRunning || queuedPrompts.length >= 20;
+    $('#addQueueItemBtn').disabled = queueRunning || queuedPrompts.length >= 20;
+    $('#parseQueueBtn').disabled = queueRunning || queuedPrompts.length >= 20;
+  }
+  function parseQueuePrompts(value){
+    const source = value.trim();
+    if (!source) return [];
+    let parts;
+    if (/^\s*---\s*$/m.test(source)) {
+      parts = source.split(/^\s*---\s*$/m);
+    } else if (/^\s*\d+[.)]\s+/m.test(source)) {
+      parts = source.split(/(?=^\s*\d+[.)]\s+)/m);
+    } else {
+      parts = [source];
+    }
+    return parts.map(part => part.trim().replace(/^\d+[.)]\s*/, '')).filter(Boolean);
+  }
+  function addQueuePrompts(prompts){
+    if (queueRunning) return;
+    const remaining = 20 - queuedPrompts.length;
+    queuedPrompts.push(...prompts.filter(Boolean).slice(0, remaining));
+    if (prompts.length > remaining) $('#queueStatus').textContent = 'Queue limit is 20 prompts; extra prompts were not added.';
+    else $('#queueStatus').textContent = 'Prompts run sequentially; each completed version is saved in Files.';
+    renderQueueItems();
+  }
+  $('#parseQueueBtn').onclick = () => {
+    const parsed = parseQueuePrompts($('#queuePaste').value);
+    if (!parsed.length) { $('#queueStatus').textContent = 'Paste one or more prompts first.'; return; }
+    addQueuePrompts(parsed);
+    $('#queuePaste').value = '';
+  };
+  $('#addQueueItemBtn').onclick = () => {
+    const prompt = $('#queueItemInput').value.trim();
+    if (!prompt) return;
+    addQueuePrompts([prompt]);
+    $('#queueItemInput').value = '';
+  };
+  $('#queueItemInput').addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); $('#addQueueItemBtn').click(); }
+  });
+  $('#startQueueBtn').onclick = runBatchQueue;
+  renderQueueItems();
 
-  async function sendMessage(continueMode){
-    if (state.generating) return;
+  function compactHtmlForContext(html){
+    return html
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/^[ \t]*\/\*[\s\S]*?\*\/[ \t]*$/gm, '')
+      .replace(/^[ \t]*\/\/.*$/gm, '')
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean)
+      .join('\n');
+  }
+  async function runBatchQueue(){
+    if (queueRunning || !queuedPrompts.length || state.generating) return;
+    const prompts = queuedPrompts.slice(0, 20);
+    const total = prompts.length;
+    queueRunning = true;
+    stopQueueRequested = false;
+    renderQueueItems();
+    $('#stopQueueBtn').disabled = false;
+    $('#queueStatus').textContent = 'Running ' + total + ' prompts…';
+    try {
+      for (let index = 0; index < total; index++) {
+        if (stopQueueRequested) break;
+        const stepPrompt = prompts[index];
+        let requestPrompt = stepPrompt;
+        if (index > 0) {
+          let currentHtml = activeChat()?.lastHtml || '';
+          if (state.engine.mode === 'offline' && currentHtml.length > 2400) {
+            currentHtml = compactHtmlForContext(currentHtml);
+            log('Trimmed comments and blank lines from batch context (' + currentHtml.length + ' chars).', 'info');
+          }
+          requestPrompt = 'Update this existing HTML file with this change: ' + stepPrompt +
+            '. Keep all existing working features and output the complete updated single-file HTML.\n\n' + currentHtml;
+        }
+        $('#queueStatus').textContent = 'Running step ' + (index + 1) + ' of ' + total + '…';
+        const succeeded = await sendMessage(false, requestPrompt, {
+          index: index + 1,
+          total: total,
+          prompt: stepPrompt
+        });
+        if (!succeeded) {
+          $('#queueStatus').textContent = 'Queue stopped because step ' + (index + 1) + ' failed.';
+          break;
+        }
+      }
+      if (stopQueueRequested) $('#queueStatus').textContent = 'Queue stopped.';
+      else if ($('#queueStatus').textContent.indexOf('failed') === -1) $('#queueStatus').textContent = 'Queue complete.';
+    } finally {
+      queueRunning = false;
+      stopQueueRequested = false;
+      $('#stopQueueBtn').disabled = true;
+      renderQueueItems();
+    }
+  }
+
+  async function sendMessage(continueMode, promptOverride, queueStep){
+    if (state.generating || (queueRunning && !queueStep)) return false;
     let chat = activeChat();
     if (!chat) { newChat(); chat = activeChat(); }
 
-    const text = continueMode ? 'Continue the previous code from where it left off.' : promptInput.value.trim();
+    const text = continueMode ? 'Continue the previous code from where it left off.' :
+      (promptOverride !== undefined ? promptOverride : promptInput.value.trim());
     if (!continueMode && !text) return;
 
     if (!continueMode) {
-      chat.messages.push({ role: 'user', content: text });
-      if (chat.title === 'New chat') chat.title = text.slice(0, 32) + (text.length > 32 ? '…' : '');
-      promptInput.value = '';
-      promptInput.style.height = 'auto';
+      const visiblePrompt = queueStep ? queueStep.prompt : text;
+      chat.messages.push({ role: 'user', content: visiblePrompt });
+      if (chat.title === 'New chat') chat.title = visiblePrompt.slice(0, 32) + (visiblePrompt.length > 32 ? '…' : '');
+      if (!queueStep) {
+        promptInput.value = '';
+        promptInput.style.height = 'auto';
+      }
     }
     renderMessages();
     renderChatList();
@@ -1147,9 +1472,19 @@ const llamaModuleReady = (async () => {
       renderPreview();
       renderFiles();
       finishGenerationProgress(true);
+      if (queueStep) {
+        chat.generatedFiles = chat.generatedFiles || [];
+        chat.generatedFiles.push({ name: 'v' + queueStep.index + '.html', html: chat.lastHtml, prompt: queueStep.prompt });
+        renderFiles();
+        saveStore();
+        notifyDone('Step ' + queueStep.index + '/' + queueStep.total + ' Complete', queueStep.prompt);
+      } else {
+        notifyDone('Build Complete', text);
+      }
       setEngineStatus(state.engine.mode === 'offline' ? (state.engine.ctx ? 'Local Ready' : 'Offline') : 'Cloud Ready',
                        state.engine.mode === 'offline' ? (state.engine.ctx ? 'ready' : '') : 'ready');
       log('Generation complete (' + (chat.lastHtml ? chat.lastHtml.length : 0) + ' chars).', 'ok');
+      return true;
     } catch(e){
       finishGenerationProgress(false);
       placeholderMsg.content = 'Error: ' + (e && e.message ? e.message : String(e));
@@ -1157,6 +1492,7 @@ const llamaModuleReady = (async () => {
       bubble.style.color = 'var(--err)';
       log('Generation error: ' + (e && e.message ? e.message : String(e)), 'err');
       setEngineStatus('Error', 'error');
+      return false;
     } finally {
       state.generating = false;
       $('#sendBtn').disabled = false;
