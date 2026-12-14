@@ -453,6 +453,8 @@
 
 <script type="module">
 import { initLlama as bundledInitLlama, releaseAllLlama as bundledReleaseAllLlama } from 'llama-cpp-pro';
+import '@capacitor/filesystem';
+import '@capacitor/share';
 
 let initLlama = bundledInitLlama;
 let releaseAllLlama = bundledReleaseAllLlama;
@@ -528,6 +530,13 @@ const llamaModuleReady = (async () => {
     $('#toast').classList.add('open');
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => $('#toast').classList.remove('open'), 6000);
+  }
+  function showPreviewError(message){
+    showToast('Preview error: ' + message);
+  }
+  function showTopBanner(message){
+    $('#completionAlertText').textContent = message;
+    $('#completionAlert').classList.add('open');
   }
   let completionAudioContext = null;
   async function resumeCompletionAudio(){
@@ -1144,34 +1153,6 @@ const llamaModuleReady = (async () => {
     const htmlMatch = clean.match(/<html\b[\s\S]*?<\/html\s*>/i);
     return htmlMatch ? htmlMatch[0].trim() : clean;
   }
-  function preparePreviewHtml(html){
-    const errorHandler = [
-      '(function(){',
-      'function showError(message){',
-      'function addBanner(){',
-      'if(!document.body)return;',
-      'var banner=document.getElementById("__preview_error");',
-      'if(!banner){banner=document.createElement("div");banner.id="__preview_error";',
-      'banner.style.cssText="position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:7px 10px;background:#7f1d1d;color:#fff;font:12px/1.4 monospace;white-space:pre-wrap;max-height:25vh;overflow:auto";',
-      'document.body.appendChild(banner);}',
-      'banner.textContent="Preview error: "+String(message).slice(0,500);',
-      '}',
-      'if(document.body)addBanner();else document.addEventListener("DOMContentLoaded",addBanner,{once:true});',
-      '}',
-      'window.addEventListener("error",function(event){showError(event.message||"Script failed to run");});',
-      'document.addEventListener("DOMContentLoaded",function(){',
-      'if(!document.body)return;',
-      'document.body.style.margin="0";document.body.style.overflow="hidden";',
-      'var style=getComputedStyle(document.body);',
-      'if((style.backgroundColor==="rgba(0, 0, 0, 0)"||style.backgroundColor==="transparent")&&style.backgroundImage==="none"){document.body.style.background="#0d111a";}',
-      '});',
-      '})();'
-    ].join('');
-    const safety = '<style>body{margin:0;overflow:hidden}</style><script>' + errorHandler + '<' + '/script>';
-    if (/<head\b[^>]*>/i.test(html)) return html.replace(/<head\b[^>]*>/i, match => match + safety);
-    if (/<html\b[^>]*>/i.test(html)) return html.replace(/<html\b[^>]*>/i, match => match + '<head>' + safety + '</head>');
-    return '<!doctype html><html><head>' + safety + '</head><body>' + html + '</body></html>';
-  }
   function liveUpdateCodeAndPreview(raw){
     const html = extractHtml(raw);
     $('#codeView').textContent = html;
@@ -1186,13 +1167,17 @@ const llamaModuleReady = (async () => {
   }
   function renderPreview(){
     const chat = activeChat();
-    const frame = $('#previewFrame');
+    const previewIframe = $('#previewFrame');
     const sourceHtml = chat ? extractHtml(chat.lastHtml) : '';
     const cleanHtml = sourceHtml
-      ? preparePreviewHtml(sourceHtml)
+      ? sourceHtml
       : '<body style="font-family:sans-serif;color:#888;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">No code generated yet</body>';
-    frame.srcdoc = cleanHtml;
+    previewIframe.srcdoc = cleanHtml;
   }
+  const previewIframe = $('#previewFrame');
+  previewIframe.addEventListener('load', () => {
+    previewIframe.contentWindow.onerror = (msg, src, line) => showPreviewError(msg + ' (line ' + line + ')');
+  });
   $('#refreshPreview').onclick = renderPreview;
   $('#copyCodeBtn').onclick = () => copyToClipboard($('#codeView').textContent, 'Code copied');
   $('#downloadCodeBtn').onclick = () => {
@@ -1224,61 +1209,43 @@ const llamaModuleReady = (async () => {
       return;
     }
 
-    let filesystem = capacitor?.Plugins?.Filesystem;
-    let nativeFileUri = null;
-    let nativeSaved = false;
-    let savedDirectory = '';
-    if (filesystem?.writeFile) {
-      for (const directory of ['DOCUMENTS', 'DOWNLOADS']) {
-        let result;
-        try {
-          result = await filesystem.writeFile({
-            path: filename,
-            data: cleanHtml,
-            directory: directory,
-            encoding: 'utf8'
-          });
-          nativeSaved = true;
-          savedDirectory = directory.toLowerCase();
-          nativeFileUri = result?.uri || result?.path || null;
-          break;
-        } catch(e){ log('Could not save to ' + directory.toLowerCase() + ': ' + e.message, 'warn'); }
-      }
-    }
-    if (nativeSaved && nativeFileUri) {
-      try {
-        const share = capacitor?.Plugins?.Share;
-        if (share?.share) {
-          await share.share({ title: filename, url: nativeFileUri });
-          showToast('Saved and shared ' + filename);
-          log('Saved and shared ' + filename, 'ok');
-          return;
-        }
-      } catch(e){ log('Native share sheet unavailable: ' + e.message, 'warn'); }
-    }
-    try {
-      if (navigator.share && typeof File === 'function') {
-        const file = new File([cleanHtml], filename, { type: 'text/html' });
-        if (navigator.canShare && navigator.canShare({ files: [file] })) {
-          await navigator.share({ files: [file], title: filename });
-          showToast((nativeSaved ? 'Saved and shared ' : 'Shared ') + filename);
-          return;
-        }
-      }
-    } catch(e){ log('File sharing unavailable: ' + e.message, 'warn'); }
-    if (nativeSaved) {
-      showToast('Saved ' + filename + ' to ' + savedDirectory);
-      log('Saved ' + filename + ' to ' + savedDirectory, 'ok');
+    const filesystem = capacitor?.Plugins?.Filesystem;
+    const share = capacitor?.Plugins?.Share;
+    if (!filesystem?.writeFile || !share?.share) {
+      const message = 'Native file export is unavailable. Reinstall the app after syncing Capacitor plugins.';
+      showToast(message);
+      log(message, 'err');
       return;
     }
-    const link = document.createElement('a');
-    link.href = 'data:text/html;charset=utf-8,' + encodeURIComponent(cleanHtml);
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    showToast('Export fallback for ' + filename + '. Use Copy Full HTML if it did not save.', cleanHtml);
-    log('Used data URL export fallback for ' + filename, 'warn');
+
+    try {
+      const cacheFile = await filesystem.writeFile({
+        path: filename,
+        data: cleanHtml,
+        directory: 'CACHE',
+        encoding: 'utf8'
+      });
+      if (!cacheFile?.uri) throw new Error('Filesystem did not return a file URI');
+      await share.share({
+        title: filename,
+        url: cacheFile.uri,
+        dialogTitle: 'Save or Share ' + filename
+      });
+    } catch(e){ log('Could not share ' + filename + ': ' + e.message, 'warn'); }
+
+    try {
+      await filesystem.writeFile({
+        path: filename,
+        data: cleanHtml,
+        directory: 'DOCUMENTS',
+        encoding: 'utf8'
+      });
+      showTopBanner('Saved ' + filename);
+      log('Saved ' + filename + ' to documents', 'ok');
+    } catch(e){
+      showToast('Could not save ' + filename + ': ' + e.message);
+      log('Could not save ' + filename + ' to documents: ' + e.message, 'err');
+    }
   }
   function renderFiles(){
     const chat = activeChat();
