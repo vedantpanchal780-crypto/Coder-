@@ -193,6 +193,7 @@
     transform:translateY(-110%); transition:transform .25s ease;
   }
   .top-banner-alert.open{transform:translateY(0);}
+  .top-banner-alert.warning{background:var(--warn);color:#211800;}
   .top-banner-alert strong{flex:1; min-width:0; font-size:14px; line-height:1.4;}
   .top-banner-alert .btn{flex-shrink:0; color:#07150c; border-color:rgba(7,21,12,.25); background:rgba(7,21,12,.08);}
 
@@ -314,9 +315,11 @@
         <div class="composer-tools">
           <label class="stat">Max tokens
             <select id="maxTokens">
-              <option value="512">512</option>
-              <option value="1024" selected>1024</option>
-              <option value="max">Max</option>
+              <option value="2048">2048</option>
+              <option value="4096">4096</option>
+              <option value="8192">8192</option>
+              <option value="16384" selected>16384 (16K)</option>
+              <option value="20480">20480 (20K)</option>
             </select>
           </label>
           <button class="btn ghost" id="continueBtn" style="display:none;">Continue</button>
@@ -390,14 +393,28 @@
           <input id="modelPath" value="/sdcard/Download/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf">
         </div>
         <div class="field-row">
-          <div class="field"><label>Context (n_ctx)</label><input id="nCtx" value="2048" readonly></div>
-          <div class="field"><label>Threads (n_threads)</label><input id="nThreads" value="4" readonly></div>
+          <div class="field"><label>Context (n_ctx)</label>
+            <select id="nCtx">
+              <option value="4096">4096</option>
+              <option value="8192">8192</option>
+              <option value="16384" selected>16384</option>
+              <option value="20480">20480</option>
+            </select>
+          </div>
+          <div class="field"><label>Threads (n_threads)</label>
+            <select id="nThreads">
+              <option value="2">2</option>
+              <option value="3" selected>3</option>
+              <option value="4">4</option>
+              <option value="6">6</option>
+            </select>
+          </div>
         </div>
         <div class="field-row">
-          <div class="field"><label>Repeat penalty</label><input id="repeatPenalty" value="1.15"></div>
+          <div class="field"><label>Repeat penalty</label><input id="repeatPenalty" value="1.08"></div>
           <div class="field"><label>Repeat last n</label><input id="repeatLastN" value="256"></div>
         </div>
-        <div class="hint">The local model uses a 2048-token context and 4 threads. Keep prompts concise to leave room for generated code.</div>
+        <div class="hint">For low-RAM phones, use memory-mapped GGUF loading. Larger contexts and models require more storage and memory.</div>
         <div class="hint" id="offlineStatusHint">Not loaded yet.</div>
       </div>
       <div class="modal-pane" id="mpane-cloud">
@@ -536,8 +553,9 @@ const llamaModuleReady = (async () => {
   function showPreviewError(message){
     showToast('Preview error: ' + message);
   }
-  function showTopBanner(message){
+  function showTopBanner(message, type){
     $('#completionAlertText').textContent = message;
+    $('#completionAlert').classList.toggle('warning', type === 'warning');
     $('#completionAlert').classList.add('open');
   }
   let completionAudioContext = null;
@@ -563,6 +581,7 @@ const llamaModuleReady = (async () => {
   }
   async function notifyDone(title, body){
     $('#completionAlertText').textContent = body ? title + ' — ' + body : title;
+    $('#completionAlert').classList.remove('warning');
     $('#completionAlert').classList.add('open');
     try { if (navigator.vibrate) navigator.vibrate([300, 150, 300]); } catch(e){ log('Vibration unavailable: ' + e.message, 'warn'); }
     try {
@@ -614,6 +633,7 @@ const llamaModuleReady = (async () => {
         cloud: state.engine.cloud,
         modelPath: $('#modelPath').value,
         nCtx: $('#nCtx').value,
+        nThreads: $('#nThreads').value,
         repeatPenalty: $('#repeatPenalty').value,
         repeatLastN: $('#repeatLastN').value
       }));
@@ -629,6 +649,9 @@ const llamaModuleReady = (async () => {
       state.engine.cloud = data.cloud || {};
       if (data.modelPath) $('#modelPath').value = data.modelPath;
       if (data.nCtx) $('#nCtx').value = data.nCtx;
+      if (data.nThreads) $('#nThreads').value = data.nThreads;
+      if (!$('#nCtx').value) $('#nCtx').value = '16384';
+      if (!$('#nThreads').value) $('#nThreads').value = '3';
       if (data.repeatPenalty) $('#repeatPenalty').value = data.repeatPenalty;
       if (data.repeatLastN) $('#repeatLastN').value = data.repeatLastN;
       if (state.engine.cloud.provider) $('#cloudProvider').value = state.engine.cloud.provider;
@@ -822,8 +845,6 @@ const llamaModuleReady = (async () => {
       log('LlamaCpp plugin not detected (running outside Capacitor / plugin not installed).', 'warn');
     }
     loadStore();
-    $('#nCtx').value = '2048';
-    $('#nThreads').value = '4';
     if (!state.chats.length) newChat(); else { renderChatList(); renderMessages(); renderCode(); renderPreview(); }
   });
 
@@ -841,30 +862,33 @@ const llamaModuleReady = (async () => {
   let progressTokenCount = 0;
   let progressMaxTokens = 1024;
   let completionInProgress = false;
+  let repetitionLoopStopped = false;
 
-  /* Repetition-loop guard: looks at the tail of the buffer for a short
-     chunk that has just repeated several times in a row. Native
-     repeat_penalty should prevent this, but small quantized models can
-     still slip into a loop — this is the safety net that stops
-     generation instead of burning the whole token budget on it. */
-  function detectRepetitionLoop(buffer){
-    const windows = [20, 40, 80];
-    for (const w of windows) {
-      if (buffer.length < w * 4) continue;
-      const tail = buffer.slice(-w * 4);
-      const a = tail.slice(0, w), b = tail.slice(w, w*2), c = tail.slice(w*2, w*3), d = tail.slice(w*3, w*4);
-      if (a === b && b === c && c === d && a.trim().length > 3) return true;
+  function detectRepetitionLoop(buffer, previousLength){
+    const windowSize = 80;
+    const firstCandidate = Math.max(0, previousLength - windowSize * 4 + 1);
+    for (let i = firstCandidate; i <= buffer.length - windowSize * 4; i++) {
+      const repeated = buffer.slice(i, i + windowSize);
+      if (buffer.slice(i + windowSize, i + windowSize * 4) === repeated.repeat(3)) return true;
     }
     return false;
   }
-  async function stopGeneration(plugin){
+  async function stopGeneration(plugin, ctx){
     try {
+      if (ctx && typeof ctx.stopCompletion === 'function') {
+        await ctx.stopCompletion();
+        return;
+      }
       if (plugin && typeof plugin.stopCompletion === 'function') {
         await plugin.stopCompletion({ contextId: activeContextId ?? 0 });
-      } else if (plugin && typeof plugin.stop === 'function') {
+        return;
+      }
+      if (plugin && typeof plugin.stop === 'function') {
         await plugin.stop({ contextId: activeContextId ?? 0 });
       }
-    } catch(e){ /* plugin may not expose a stop method — the finally block still ends the UI wait */ }
+    } catch(e){
+      log('Could not stop repetition loop cleanly: ' + (e.message || String(e)), 'warn');
+    }
   }
 
   async function bindTokenListeners(plugin){
@@ -906,11 +930,14 @@ const llamaModuleReady = (async () => {
     try {
       const ctx = await initLlama({
         model: modelPath,
-        n_ctx: 2048,
-        n_batch: 128,
-        n_threads: 4,
+        n_ctx: Number($('#nCtx').value),
+        n_threads: Number($('#nThreads').value),
+        n_batch: 256,
         use_mmap: true,
-        n_gpu_layers: 0
+        use_mlock: false,
+        n_gpu_layers: 0,
+        cache_type_k: 'q8_0',
+        cache_type_v: 'q8_0'
       });
       state.engine.ctx = ctx;
       state.engine.status = 'ready';
@@ -930,15 +957,19 @@ const llamaModuleReady = (async () => {
     if (!state.engine.ctx) { log('No active context — load the model first.', 'warn'); return; }
     log('Quick Ping: sending test prompt…');
     try {
-      const prompt = '<|im_start|>system\nYou are an expert HTML5/CSS/JS developer. Output only complete single-file HTML code.<|im_end|>\n<|im_start|>user\nReply with OK<|im_end|>\n<|im_start|>assistant\n';
-      const repeatPenalty = parseFloat($('#repeatPenalty').value) || 1.15;
+      const prompt = '<|im_start|>system\nYou are an expert HTML5/CSS/JS developer. Output only complete single-file HTML code.<|im_end|>\n<|im_start|>user\nReply with OK<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n';
+      const repeatPenalty = Number($('#repeatPenalty').value) || 1.08;
       const repeatLastN = parseInt($('#repeatLastN').value, 10) || 256;
       const result = await state.engine.ctx.completion({
         prompt: prompt,
         n_predict: 10,
-        temperature: 0.3,
+        temperature: 0.7,
+        top_p: 0.8,
+        top_k: 20,
         repeat_penalty: repeatPenalty,
         repeat_last_n: repeatLastN,
+        frequency_penalty: 0.25,
+        presence_penalty: 0.15,
         emit_partial_completion: true,
         stop: ['<|im_end|>', '<|endoftext|>']
       }, () => {});
@@ -1017,7 +1048,7 @@ const llamaModuleReady = (async () => {
   function buildChatMLPrompt(userMessage){
     return '<|im_start|>system\nYou are an expert HTML5/CSS/JS developer. Output only complete single-file HTML code.<|im_end|>\n' +
            '<|im_start|>user\n' + userMessage + '<|im_end|>\n' +
-           '<|im_start|>assistant\n';
+           '<|im_start|>assistant\n<think>\n\n</think>\n';
   }
 
   /* ============================================================
@@ -1029,8 +1060,8 @@ const llamaModuleReady = (async () => {
 
     await bindTokenListeners(plugin);
     const selectedTokens = $('#maxTokens').value;
-    const maxTokens = selectedTokens === 'max' ? 1024 : (parseInt(selectedTokens, 10) || 1024);
-    const repeatPenalty = parseFloat($('#repeatPenalty').value) || 1.15;
+    const maxTokens = Number(selectedTokens) || 16384;
+    const repeatPenalty = Number($('#repeatPenalty').value) || 1.08;
     const repeatLastN = parseInt($('#repeatLastN').value, 10) || 256;
     const prompt = continueMode ? (activeChat().lastHtml + '\n') : buildChatMLPrompt(userMessage);
     activeContextId = state.engine.ctx.contextId ?? state.engine.ctx.id ?? 0;
@@ -1047,13 +1078,16 @@ const llamaModuleReady = (async () => {
     onLiveToken = (chunk, fromCompletion) => {
       if (loopStopped) return;
       if (fromCompletion) completionCallbackSeen = true;
+      const previousLength = streamBuffer.length;
       streamBuffer += chunk;
       streamTokenCount++;
       progressTokenCount = streamTokenCount;
-      if (streamTokenCount % 20 === 0 && detectRepetitionLoop(streamBuffer)) {
+      if (detectRepetitionLoop(streamBuffer, previousLength)) {
         loopStopped = true;
+        repetitionLoopStopped = true;
         log('Repetition loop detected — stopping generation early (' + streamTokenCount + ' tokens in).', 'warn');
-        stopGeneration(plugin);
+        showTopBanner('Warning: Repetition loop detected. Generation was stopped to prevent endless output.', 'warning');
+        void stopGeneration(plugin, state.engine.ctx);
       }
     };
 
@@ -1067,9 +1101,13 @@ const llamaModuleReady = (async () => {
       const result = await state.engine.ctx.completion({
         prompt: prompt,
         n_predict: maxTokens,
-        temperature: 0.3,
+        temperature: 0.7,
+        top_p: 0.8,
+        top_k: 20,
         repeat_penalty: repeatPenalty,
         repeat_last_n: repeatLastN,
+        frequency_penalty: 0.25,
+        presence_penalty: 0.15,
         emit_partial_completion: true,
         stop: ['<|im_end|>', '<|endoftext|>']
       }, (data) => {
@@ -1276,7 +1314,10 @@ const llamaModuleReady = (async () => {
   ============================================================ */
   function extractHtml(text){
     let clean = String(text || '').trim();
-    clean = clean.replace(/^```(?:html)?[ \t]*\r?\n?/i, '').replace(/\r?\n?```[ \t]*$/, '').trim();
+    clean = clean.replace(/<\/think>/gi, '')
+      .replace(/^```(?:html)?[ \t]*\r?\n?/i, '')
+      .replace(/\r?\n?```[ \t]*$/, '')
+      .trim();
     const docMatch = clean.match(/<!doctype\b[^>]*>[\s\S]*?<\/html\s*>/i);
     if (docMatch) return docMatch[0].trim();
     const htmlMatch = clean.match(/<html\b[\s\S]*?<\/html\s*>/i);
@@ -1591,9 +1632,10 @@ const llamaModuleReady = (async () => {
     box.scrollTop = box.scrollHeight;
 
     state.generating = true;
+    repetitionLoopStopped = false;
     $('#sendBtn').disabled = true;
     const selectedTokens = $('#maxTokens').value;
-    const maxTokens = selectedTokens === 'max' ? 1024 : (parseInt(selectedTokens, 10) || 1024);
+    const maxTokens = Number(selectedTokens) || 16384;
     startGenerationProgress(maxTokens);
     setEngineStatus(state.engine.mode === 'offline' ? 'Generating (local)…' : 'Generating (cloud)…', 'loading');
 
@@ -1609,7 +1651,7 @@ const llamaModuleReady = (async () => {
         }
         const generatedHtml = extractHtml(output);
         const previousHtml = queueStep?.previousHtml || '';
-        if (queueStep && attempt === 0 && previousHtml.length &&
+        if (!repetitionLoopStopped && queueStep && attempt === 0 && previousHtml.length &&
             generatedHtml.length < previousHtml.length * 0.6) {
           attempt++;
           log('Batch step ' + queueStep.index + ' returned ' + generatedHtml.length +
@@ -1626,7 +1668,9 @@ const llamaModuleReady = (async () => {
       renderPreview();
       renderFiles();
       finishGenerationProgress(true);
-      if (queueStep) {
+      if (repetitionLoopStopped) {
+        log('Generation ended early after a repetition loop was detected.', 'warn');
+      } else if (queueStep) {
         chat.generatedFiles = chat.generatedFiles || [];
         chat.generatedFiles.push({ name: 'v' + queueStep.index + '.html', html: chat.lastHtml, prompt: queueStep.prompt });
         renderFiles();
