@@ -306,7 +306,7 @@
       <div class="messages" id="messages">
         <div class="empty-state" id="emptyState">
           <h2>Start building</h2>
-          <div>Connect to a local Ollama or llama.cpp server, or add a cloud API key in <b>AI Engine</b>, then describe the page you want. Code streams into the Preview / Code tabs on the right.</div>
+          <div>Load the local Qwen2.5-Coder model or add a cloud API key in <b>AI Engine</b>, then describe the page you want. Code streams into the Preview / Code tabs on the right.</div>
         </div>
       </div>
 
@@ -322,7 +322,6 @@
           <button class="btn attachment-picker" id="attachmentBtn" type="button" aria-label="Attach files" title="Attach files">+</button>
           <textarea id="promptInput" rows="1" placeholder="Describe the app or paste a change request… (Shift+Enter for newline)"></textarea>
           <button class="btn" id="queueBtn">Queue</button>
-          <button class="btn danger" id="stopBtn" disabled>Stop</button>
           <button class="btn primary" id="sendBtn">Send</button>
         </div>
         <div class="composer-tools">
@@ -396,27 +395,39 @@
   <div class="modal">
     <div class="modal-head"><span class="grow">AI Engine</span><button class="btn ghost" id="closeEngineBtn">✕</button></div>
     <div class="modal-tabs">
-      <div class="modal-tab active" data-mtab="offline">Local Desktop Server</div>
+      <div class="modal-tab active" data-mtab="offline">Offline (Local)</div>
       <div class="modal-tab" data-mtab="cloud">Cloud APIs</div>
     </div>
     <div class="modal-body">
       <div class="modal-pane active" id="mpane-offline">
         <div class="field">
-          <label>Base URL</label>
-          <input id="localBaseUrl" value="http://localhost:11434/v1" placeholder="http://localhost:11434/v1">
+          <label>Model path (.gguf)</label>
+          <input id="modelPath" value="/sdcard/Download/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf">
         </div>
         <div class="field-row">
-          <button class="btn" id="ollamaUrlBtn" type="button">Ollama :11434</button>
-          <button class="btn" id="llamaServerUrlBtn" type="button">llama-server :8080</button>
+          <div class="field"><label>Context (n_ctx)</label>
+            <select id="nCtx">
+              <option value="4096">4096</option>
+              <option value="8192">8192</option>
+              <option value="16384" selected>16384</option>
+              <option value="20480">20480</option>
+            </select>
+          </div>
+          <div class="field"><label>Threads (n_threads)</label>
+            <select id="nThreads">
+              <option value="2">2</option>
+              <option value="3" selected>3</option>
+              <option value="4">4</option>
+              <option value="6">6</option>
+            </select>
+          </div>
         </div>
-        <div class="field">
-          <label>Installed model</label>
-          <select id="localModel">
-            <option value="">Refresh models to load available models</option>
-          </select>
+        <div class="field-row">
+          <div class="field"><label>Repeat penalty</label><input id="repeatPenalty" value="1.08"></div>
+          <div class="field"><label>Repeat last n</label><input id="repeatLastN" value="256"></div>
         </div>
-        <div class="hint">Connect to a local Ollama or llama.cpp server using its OpenAI-compatible API.</div>
-        <div class="hint" id="offlineStatusHint">Not connected yet.</div>
+        <div class="hint">For low-RAM phones, use memory-mapped GGUF loading. Larger contexts and models require more storage and memory.</div>
+        <div class="hint" id="offlineStatusHint">Not loaded yet.</div>
       </div>
       <div class="modal-pane" id="mpane-cloud">
         <div class="field">
@@ -436,7 +447,8 @@
     </div>
     <div class="modal-foot">
       <button class="btn" id="pingBtn">Quick Ping</button>
-      <button class="btn primary" id="refreshModelsBtn">Refresh Models</button>
+      <button class="btn" id="browseBtn">Browse…</button>
+      <button class="btn primary" id="loadModelBtn">Load Model</button>
     </div>
   </div>
 </div>
@@ -467,17 +479,19 @@
 <div class="toast" id="toast" role="status" aria-live="polite"><span id="toastText"></span><button class="btn" id="copyFullHtmlBtn" style="display:none;">Copy Full HTML</button></div>
 <div class="top-banner-alert" id="completionAlert" role="alert" aria-live="assertive"><strong id="completionAlertText"></strong><button class="btn" id="dismissCompletionAlert" aria-label="Dismiss alert">Dismiss</button></div>
 
+<input type="file" id="fileBrowseInput" accept=".gguf" style="display:none;">
 <input type="file" id="attachmentInput" accept="image/*,.txt,.md,.html,.css,.js,.json,.csv,.pdf,.docx" multiple style="display:none;">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
 
 <script type="module">
+import { initLlama as bundledInitLlama, releaseAllLlama as bundledReleaseAllLlama } from 'llama-cpp-pro';
 import '@capacitor/filesystem';
 import '@capacitor/local-notifications';
 import '@capacitor/share';
 
-let initLlama = null;
-let releaseAllLlama = null;
+let initLlama = bundledInitLlama;
+let releaseAllLlama = bundledReleaseAllLlama;
 let llamaImportError = null;
 const llamaModuleReady = (async () => {
   try {
@@ -498,14 +512,7 @@ const llamaModuleReady = (async () => {
   const state = {
     chats: [],
     activeChatId: null,
-    engine: {
-      mode: 'offline',
-      status: 'idle',
-      ctx: null,
-      modelPath: null,
-      server: { baseUrl: 'http://localhost:11434/v1', model: '' },
-      cloud: {}
-    },
+    engine: { mode: 'offline', status: 'idle', ctx: null, modelPath: null, cloud: {} },
     generating: false,
     lastHtmlComplete: false
   };
@@ -639,10 +646,11 @@ const llamaModuleReady = (async () => {
         chats: state.chats,
         activeChatId: state.activeChatId,
         cloud: state.engine.cloud,
-        server: {
-          baseUrl: $('#localBaseUrl').value,
-          model: $('#localModel').value
-        }
+        modelPath: $('#modelPath').value,
+        nCtx: $('#nCtx').value,
+        nThreads: $('#nThreads').value,
+        repeatPenalty: $('#repeatPenalty').value,
+        repeatLastN: $('#repeatLastN').value
       }));
     } catch(e){ log('Save failed: ' + e.message, 'err'); }
   }
@@ -654,19 +662,17 @@ const llamaModuleReady = (async () => {
       state.chats = data.chats || [];
       state.activeChatId = data.activeChatId || null;
       state.engine.cloud = data.cloud || {};
-      state.engine.server = Object.assign(state.engine.server, data.server || {});
-      $('#localBaseUrl').value = state.engine.server.baseUrl;
+      if (data.modelPath) $('#modelPath').value = data.modelPath;
+      if (data.nCtx) $('#nCtx').value = data.nCtx;
+      if (data.nThreads) $('#nThreads').value = data.nThreads;
+      if (!$('#nCtx').value) $('#nCtx').value = '16384';
+      if (!$('#nThreads').value) $('#nThreads').value = '3';
+      if (data.repeatPenalty) $('#repeatPenalty').value = data.repeatPenalty;
+      if (data.repeatLastN) $('#repeatLastN').value = data.repeatLastN;
       if (state.engine.cloud.provider) $('#cloudProvider').value = state.engine.cloud.provider;
       if (state.engine.cloud.key) $('#cloudKey').value = state.engine.cloud.key;
       if (state.engine.cloud.model) $('#cloudModel').value = state.engine.cloud.model;
       if (state.engine.cloud.baseUrl) $('#cloudBaseUrl').value = state.engine.cloud.baseUrl;
-      if (state.engine.server.model) {
-        const option = document.createElement('option');
-        option.value = state.engine.server.model;
-        option.textContent = state.engine.server.model;
-        $('#localModel').appendChild(option);
-        $('#localModel').value = state.engine.server.model;
-      }
       return true;
     } catch(e){ log('Load failed: ' + e.message, 'err'); return false; }
   }
@@ -878,68 +884,20 @@ const llamaModuleReady = (async () => {
       state.engine.mode = t.dataset.mtab;
     };
   });
-  function localServerBaseUrl(){
-    const raw = $('#localBaseUrl').value.trim().replace(/\/+$/, '');
-    let url;
-    try { url = new URL(raw); }
-    catch(e){ throw new Error('Enter a valid local server URL.'); }
-    if (!['http:', 'https:'].includes(url.protocol) ||
-        !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      throw new Error('Use a localhost or 127.0.0.1 server URL.');
+  $('#browseBtn').onclick = () => $('#fileBrowseInput').click();
+  $('#fileBrowseInput').onchange = (e) => {
+    const f = e.target.files[0];
+    if (f) {
+      $('#modelPath').value = normalizeModelPath(f.name);
+      log('Selected model: ' + $('#modelPath').value);
     }
-    return url.toString().replace(/\/+$/, '');
-  }
-  $('#localBaseUrl').addEventListener('change', () => {
-    state.engine.server.baseUrl = $('#localBaseUrl').value.trim();
-    saveStore();
-  });
-  $('#localModel').addEventListener('change', () => {
-    state.engine.server.model = $('#localModel').value;
-    saveStore();
-  });
-  $('#ollamaUrlBtn').onclick = () => {
-    $('#localBaseUrl').value = 'http://localhost:11434/v1';
-    $('#localBaseUrl').dispatchEvent(new Event('change'));
+    e.target.value = '';
   };
-  $('#llamaServerUrlBtn').onclick = () => {
-    $('#localBaseUrl').value = 'http://localhost:8080/v1';
-    $('#localBaseUrl').dispatchEvent(new Event('change'));
-  };
-  async function refreshServerModels(){
-    const button = $('#refreshModelsBtn');
-    button.disabled = true;
-    $('#offlineStatusHint').textContent = 'Connecting to local server…';
-    try {
-      const base = localServerBaseUrl();
-      const response = await fetch(base + '/models');
-      if (!response.ok) throw new Error('Model list request failed (HTTP ' + response.status + ').');
-      const payload = await response.json();
-      const models = payload.data || payload.models || [];
-      const names = models.map(model => model.id || model.name).filter(Boolean);
-      if (!names.length) throw new Error('The server returned no installed models.');
-      const select = $('#localModel');
-      const previous = state.engine.server.model;
-      select.replaceChildren();
-      names.forEach(name => {
-        const option = document.createElement('option');
-        option.value = name;
-        option.textContent = name;
-        select.appendChild(option);
-      });
-      select.value = names.includes(previous) ? previous : names[0];
-      state.engine.server = { baseUrl: $('#localBaseUrl').value.trim(), model: select.value };
-      saveStore();
-      $('#offlineStatusHint').textContent = 'Connected — ' + names.length + ' model' + (names.length === 1 ? '' : 's') + ' available.';
-      setEngineStatus('Local Server Ready', 'ready');
-      log('Loaded local models: ' + names.join(', '), 'ok');
-    } catch(e){
-      $('#offlineStatusHint').textContent = e.message || String(e);
-      log('Could not refresh local models: ' + (e.message || String(e)), 'err');
-    } finally {
-      button.disabled = false;
-    }
+  function normalizeModelPath(path){
+    const cleanPath = String(path || '').trim();
+    return cleanPath && !cleanPath.includes('/') ? '/sdcard/Download/' + cleanPath : cleanPath;
   }
-  $('#refreshModelsBtn').onclick = refreshServerModels;
+
   /* ============================================================
      llama-cpp-pro plugin bridge
   ============================================================ */
@@ -1076,25 +1034,29 @@ const llamaModuleReady = (async () => {
       log('Load failed: ' + (e && e.message ? e.message : JSON.stringify(e)), 'err');
     }
   }
+  $('#loadModelBtn').onclick = loadLocalModel;
+
   async function quickPing(){
+    if (!state.engine.ctx) { log('No active context — load the model first.', 'warn'); return; }
+    log('Quick Ping: sending test prompt…');
     try {
-      const base = localServerBaseUrl();
-      const model = $('#localModel').value;
-      if (!model) throw new Error('Refresh Models and select an installed model first.');
-      const response = await fetch(base + '/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          messages: [{ role: 'user', content: 'Reply OK' }],
-          max_tokens: 8,
-          temperature: 0.7,
-          repeat_penalty: 1.08
-        })
-      });
-      if (!response.ok) throw new Error('Quick Ping failed (HTTP ' + response.status + '): ' + await response.text());
-      const result = await response.json();
-      log('Quick Ping response: ' + (result.choices?.[0]?.message?.content || '(empty response)'), 'ok');
+      const prompt = '<|im_start|>system\nYou are an expert HTML5/CSS/JS developer. Output only complete single-file HTML code.<|im_end|>\n<|im_start|>user\nReply with OK<|im_end|>\n<|im_start|>assistant\n' + (modelPathNeedsThinkingPrefix(state.engine.modelPath) ? '<think>\n\n</think>\n' : '');
+      const repeatPenalty = Number($('#repeatPenalty').value) || 1.08;
+      const repeatLastN = parseInt($('#repeatLastN').value, 10) || 256;
+      const result = await state.engine.ctx.completion({
+        prompt: prompt,
+        n_predict: 10,
+        temperature: 0.7,
+        top_p: 0.8,
+        top_k: 20,
+        repeat_penalty: repeatPenalty,
+        repeat_last_n: repeatLastN,
+        frequency_penalty: 0.25,
+        presence_penalty: 0.15,
+        emit_partial_completion: true,
+        stop: ['<|im_end|>', '<|endoftext|>']
+      }, () => {});
+      log('Quick Ping response: ' + (result && result.text ? result.text : '(see token stream above)'), 'ok');
     } catch(e){
       log('Quick Ping failed: ' + (e && e.message ? e.message : JSON.stringify(e)), 'err');
     }
@@ -1180,101 +1142,9 @@ const llamaModuleReady = (async () => {
   /* ============================================================
      Local generation
   ============================================================ */
-  let activeServerRequest = null;
-  async function generateLocalServer(userMessage, assistantBubble, continueMode){
-    const base = localServerBaseUrl();
-    const model = $('#localModel').value || state.engine.server.model;
-    if (!model) throw new Error('Refresh Models and select an installed local model first.');
-    const controller = new AbortController();
-    activeServerRequest = controller;
-    $('#stopBtn').disabled = false;
-    const priorHtml = continueMode ? (activeChat()?.lastHtml || '') : '';
-    const prompt = continueMode
-      ? 'Continue the previous code from where it left off:\n\n' + priorHtml
-      : userMessage;
-    const responseText = { value: '' };
-    const refreshStream = () => {
-      streamBuffer = responseText.value;
-      streamTokenCount = Math.max(1, Math.round(responseText.value.length / 4));
-      progressTokenCount = streamTokenCount;
-      assistantBubble.textContent = responseText.value;
-      liveUpdateCodeAndPreview(responseText.value);
-      $('#messages').scrollTop = $('#messages').scrollHeight;
-      updateSpeed();
-    };
-
-    streamBuffer = '';
-    streamTokenCount = 0;
-    streamStartTime = performance.now();
-    progressTokenCount = 0;
-    completionInProgress = true;
-    assistantBubble.textContent = '';
-    try {
-      const response = await fetch(base + '/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: 'You are an expert HTML5/CSS/JS developer. Output only complete single-file HTML code.' },
-            { role: 'user', content: prompt }
-          ],
-          max_tokens: Number($('#maxTokens').value) || 16384,
-          stream: true,
-          temperature: 0.7,
-          repeat_penalty: 1.08
-        })
-      });
-      if (!response.ok) {
-        throw new Error('Local server HTTP ' + response.status + ' ' + response.statusText + ': ' + await response.text());
-      }
-      if (!response.body) throw new Error('Local server response did not include a readable stream.');
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let pending = '';
-      const consumeLine = (line) => {
-        if (!line.startsWith('data:')) return;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') return;
-        const chunk = JSON.parse(payload);
-        if (chunk.error) throw new Error(chunk.error.message || JSON.stringify(chunk.error));
-        const token = chunk.choices?.[0]?.delta?.content ??
-          chunk.choices?.[0]?.message?.content ?? chunk.choices?.[0]?.text ?? '';
-        if (token) {
-          responseText.value += typeof token === 'string' ? token : '';
-          refreshStream();
-        }
-      };
-      while (true) {
-        const { value, done } = await reader.read();
-        pending += decoder.decode(value || new Uint8Array(), { stream: !done });
-        const lines = pending.split(/\r?\n/);
-        pending = lines.pop() || '';
-        lines.forEach(consumeLine);
-        if (done) break;
-      }
-      if (pending) consumeLine(pending);
-      return responseText.value;
-    } catch(e){
-      if (controller.signal.aborted) {
-        repetitionLoopStopped = true;
-        if (queueRunning) stopQueueRequested = true;
-        log('Local generation stopped.', 'warn');
-        return responseText.value;
-      }
-      throw e;
-    } finally {
-      completionInProgress = false;
-      activeServerRequest = null;
-      $('#stopBtn').disabled = true;
-      refreshStream();
-    }
-  }
-
   async function generateLocal(userMessage, assistantBubble, continueMode){
-    if (!state.engine.ctx) return generateLocalServer(userMessage, assistantBubble, continueMode);
     const plugin = getLlamaPlugin();
+    if (!state.engine.ctx) throw new Error('No model loaded. Open AI Engine and load a model first.');
 
     await bindTokenListeners(plugin);
     const selectedTokens = $('#maxTokens').value;
@@ -1851,9 +1721,6 @@ const llamaModuleReady = (async () => {
     requestNotificationPermission();
     sendMessage();
   };
-  $('#stopBtn').onclick = () => {
-    if (activeServerRequest) activeServerRequest.abort();
-  };
   $('#continueBtn').onclick = () => { resumeCompletionAudio(); sendMessage(true); };
   $('#queueBtn').onclick = () => $('#queueOverlay').classList.add('open');
   $('#closeQueueBtn').onclick = () => $('#queueOverlay').classList.remove('open');
@@ -2029,7 +1896,6 @@ const llamaModuleReady = (async () => {
     state.generating = true;
     repetitionLoopStopped = false;
     $('#sendBtn').disabled = true;
-    $('#stopBtn').disabled = true;
     const selectedTokens = $('#maxTokens').value;
     const maxTokens = Number(selectedTokens) || 16384;
     startGenerationProgress(maxTokens);
@@ -2065,7 +1931,7 @@ const llamaModuleReady = (async () => {
       renderFiles();
       finishGenerationProgress(true);
       if (repetitionLoopStopped) {
-        log('Generation ended early or was stopped.', 'warn');
+        log('Generation ended early after a repetition loop was detected.', 'warn');
       } else if (queueStep) {
         chat.generatedFiles = chat.generatedFiles || [];
         chat.generatedFiles.push({ name: 'v' + queueStep.index + '.html', html: chat.lastHtml, prompt: queueStep.prompt });
@@ -2096,7 +1962,6 @@ const llamaModuleReady = (async () => {
     } finally {
       state.generating = false;
       $('#sendBtn').disabled = false;
-      $('#stopBtn').disabled = true;
       saveStore();
       renderChatList();
     }
