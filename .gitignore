@@ -9,4 +9,3 @@ android/captures/
 *.gguf
 .DS_Store
 dist/
-www/electron-dist/
