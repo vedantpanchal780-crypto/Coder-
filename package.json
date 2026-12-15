@@ -32,7 +32,14 @@
     "artifactName": "${productName}.exe",
     "files": [
       "electron-main.js",
+      "preload.js",
       "www/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "llama-bin",
+        "to": "llama-bin"
+      }
     ],
     "win": {
       "target": [

@@ -221,6 +221,8 @@
   .log-line.err{color:var(--err);}
   .log-line.ok{color:var(--ok);}
   .log-line.warn{color:var(--warn);}
+  .log-line.loading::before{content:"";display:inline-block;width:10px;height:10px;margin-right:7px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;vertical-align:-2px;animation:log-spin .8s linear infinite;}
+  @keyframes log-spin{to{transform:rotate(360deg);}}
   .log-line .ts{color:var(--faint); margin-right:6px;}
 
   /* Modal */
@@ -247,6 +249,7 @@
   }
   .field-row{display:flex; gap:8px;}
   .field-row .field{flex:1;}
+  .field-row>#modelPath{flex:1; min-width:0;}
   .modal-foot{display:flex; gap:8px; padding:12px 14px; border-top:1px solid var(--border);}
   .modal-foot .btn{flex:1; justify-content:center;}
   .hint{font-size:11.5px; color:var(--faint); margin-top:4px;}
@@ -402,6 +405,36 @@
     <div class="modal-body">
       <div class="modal-pane active" id="mpane-offline">
         <div class="field">
+          <label>Model path (.gguf)</label>
+          <div class="field-row">
+            <input id="modelPath" placeholder="Select a local .gguf model file">
+            <button class="btn" id="browseBtn" type="button">Browse...</button>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>Context (n_ctx)</label>
+            <select id="nCtx">
+              <option value="4096">4096</option>
+              <option value="8192" selected>8192</option>
+              <option value="16384">16384</option>
+              <option value="20480">20480</option>
+            </select>
+          </div>
+          <div class="field"><label>Threads (n_threads)</label>
+            <select id="nThreads">
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4" selected>4</option>
+              <option value="6">6</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>Repeat penalty</label><input id="repeatPenalty" value="1.08"></div>
+          <div class="field"><label>Repeat last n</label><input id="repeatLastN" value="256"></div>
+        </div>
+        <button class="btn primary" id="loadModelBtn" type="button">Load Model</button>
+        <div class="field">
           <label>Base URL</label>
           <input id="localBaseUrl" value="http://localhost:11434/v1" placeholder="http://localhost:11434/v1">
         </div>
@@ -467,6 +500,7 @@
 <div class="toast" id="toast" role="status" aria-live="polite"><span id="toastText"></span><button class="btn" id="copyFullHtmlBtn" style="display:none;">Copy Full HTML</button></div>
 <div class="top-banner-alert" id="completionAlert" role="alert" aria-live="assertive"><strong id="completionAlertText"></strong><button class="btn" id="dismissCompletionAlert" aria-label="Dismiss alert">Dismiss</button></div>
 
+<input type="file" id="localModelFileInput" accept=".gguf" style="display:none;">
 <input type="file" id="attachmentInput" accept="image/*,.txt,.md,.html,.css,.js,.json,.csv,.pdf,.docx" multiple style="display:none;">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
@@ -503,6 +537,7 @@ const llamaModuleReady = (async () => {
       status: 'idle',
       ctx: null,
       modelPath: null,
+      desktopServerReady: false,
       server: { baseUrl: 'http://localhost:11434/v1', model: '' },
       cloud: {}
     },
@@ -525,6 +560,7 @@ const llamaModuleReady = (async () => {
     line.innerHTML = '<span class="ts">' + ts + '</span>' + escapeHtml(msg);
     logBody.appendChild(line);
     logBody.scrollTop = logBody.scrollHeight;
+    return line;
   }
   function escapeHtml(s){
     return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -642,7 +678,12 @@ const llamaModuleReady = (async () => {
         server: {
           baseUrl: $('#localBaseUrl').value,
           model: $('#localModel').value
-        }
+        },
+        modelPath: $('#modelPath').value,
+        nCtx: $('#nCtx').value,
+        nThreads: $('#nThreads').value,
+        repeatPenalty: $('#repeatPenalty').value,
+        repeatLastN: $('#repeatLastN').value
       }));
     } catch(e){ log('Save failed: ' + e.message, 'err'); }
   }
@@ -656,6 +697,11 @@ const llamaModuleReady = (async () => {
       state.engine.cloud = data.cloud || {};
       state.engine.server = Object.assign(state.engine.server, data.server || {});
       $('#localBaseUrl').value = state.engine.server.baseUrl;
+      if (data.modelPath) $('#modelPath').value = data.modelPath;
+      if (data.nCtx) $('#nCtx').value = data.nCtx;
+      if (data.nThreads) $('#nThreads').value = data.nThreads;
+      if (data.repeatPenalty) $('#repeatPenalty').value = data.repeatPenalty;
+      if (data.repeatLastN) $('#repeatLastN').value = data.repeatLastN;
       if (state.engine.cloud.provider) $('#cloudProvider').value = state.engine.cloud.provider;
       if (state.engine.cloud.key) $('#cloudKey').value = state.engine.cloud.key;
       if (state.engine.cloud.model) $('#cloudModel').value = state.engine.cloud.model;
@@ -891,6 +937,7 @@ const llamaModuleReady = (async () => {
   }
   $('#localBaseUrl').addEventListener('change', () => {
     state.engine.server.baseUrl = $('#localBaseUrl').value.trim();
+    state.engine.desktopServerReady = false;
     saveStore();
   });
   $('#localModel').addEventListener('change', () => {
@@ -930,11 +977,13 @@ const llamaModuleReady = (async () => {
       state.engine.server = { baseUrl: $('#localBaseUrl').value.trim(), model: select.value };
       saveStore();
       $('#offlineStatusHint').textContent = 'Connected — ' + names.length + ' model' + (names.length === 1 ? '' : 's') + ' available.';
-      setEngineStatus('Local Server Ready', 'ready');
+      setEngineStatus(state.engine.desktopServerReady ? 'Local Ready' : 'Local Server Ready', 'ready');
       log('Loaded local models: ' + names.join(', '), 'ok');
+      return true;
     } catch(e){
       $('#offlineStatusHint').textContent = e.message || String(e);
       log('Could not refresh local models: ' + (e.message || String(e)), 'err');
+      return false;
     } finally {
       button.disabled = false;
     }
@@ -1032,7 +1081,88 @@ const llamaModuleReady = (async () => {
     }
   }
 
+  function normalizeModelPath(modelPath){
+    const cleanPath = String(modelPath || '').trim();
+    return cleanPath && !cleanPath.includes('/') && !cleanPath.includes('\\')
+      ? '/sdcard/Download/' + cleanPath
+      : cleanPath;
+  }
+  ['modelPath', 'nCtx', 'nThreads', 'repeatPenalty', 'repeatLastN'].forEach(id => {
+    $('#' + id).addEventListener('change', saveStore);
+  });
+  const localModelFileInput = $('#localModelFileInput');
+  $('#browseBtn').onclick = async () => {
+    if (window.desktopLlama) {
+      try {
+        const selectedPath = await window.desktopLlama.browseGguf();
+        if (selectedPath) {
+          $('#modelPath').value = selectedPath;
+          saveStore();
+        }
+      } catch(e){
+        log('Could not browse for a GGUF model: ' + (e.message || String(e)), 'err');
+      }
+      return;
+    }
+    localModelFileInput.click();
+  };
+  localModelFileInput.onchange = (event) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      $('#modelPath').value = normalizeModelPath(file.name);
+      saveStore();
+      log('Selected model: ' + $('#modelPath').value);
+    }
+    event.target.value = '';
+  };
+
   async function loadLocalModel(){
+    const selectedModelPath = $('#modelPath').value.trim();
+    if (!selectedModelPath) {
+      log('Select a .gguf model file first.', 'err');
+      setEngineStatus('Model required', 'error');
+      return;
+    }
+    if (window.desktopLlama) {
+      const button = $('#loadModelBtn');
+      button.disabled = true;
+      state.engine.desktopServerReady = false;
+      state.engine.modelPath = selectedModelPath;
+      setEngineStatus('Loading model…', 'loading');
+      $('#offlineStatusHint').textContent = 'Starting bundled llama.cpp server…';
+      const loadingLog = log('Loading model: ' + selectedModelPath, 'loading');
+      try {
+        const result = await window.desktopLlama.loadModel({
+          modelPath: selectedModelPath,
+          n_ctx: Number($('#nCtx').value) || 8192,
+          n_threads: Number($('#nThreads').value) || 4
+        });
+        if (!result?.ok || !result.baseUrl) throw new Error('The local model server did not start successfully.');
+        state.engine.desktopServerReady = true;
+        state.engine.server.baseUrl = result.baseUrl;
+        $('#localBaseUrl').value = result.baseUrl;
+        const modelsLoaded = await refreshServerModels();
+        if (!modelsLoaded) {
+          const model = selectedModelPath.split(/[\\/]/).pop();
+          $('#localModel').replaceChildren(new Option(model, model));
+          state.engine.server.model = model;
+        }
+        saveStore();
+        $('#offlineStatusHint').textContent = 'Model loaded and ready.';
+        setEngineStatus('Local Ready', 'ready');
+        log('Model loaded successfully with bundled llama.cpp.', 'ok');
+      } catch(e){
+        state.engine.desktopServerReady = false;
+        setEngineStatus('Load failed', 'error');
+        $('#offlineStatusHint').textContent = e.message || String(e);
+        log('Load failed: ' + (e.message || String(e)), 'err');
+      } finally {
+        loadingLog.classList.remove('loading');
+        button.disabled = false;
+      }
+      return;
+    }
+
     const currentCtx = state.engine.ctx;
     try { await releaseAllLlama(); } catch(e) {}
     if (currentCtx?.release) {
@@ -1047,10 +1177,10 @@ const llamaModuleReady = (async () => {
       setEngineStatus('Unavailable', 'error');
       return;
     }
-    const modelPath = normalizeModelPath($('#modelPath').value);
+    const modelPath = normalizeModelPath(selectedModelPath);
     $('#modelPath').value = modelPath;
     setEngineStatus('Loading model…', 'loading');
-    log('Loading model: ' + modelPath);
+    const loadingLog = log('Loading model: ' + modelPath, 'loading');
     try {
       const ctx = await initLlama({
         model: modelPath,
@@ -1074,8 +1204,11 @@ const llamaModuleReady = (async () => {
       state.engine.status = 'error';
       setEngineStatus('Load failed', 'error');
       log('Load failed: ' + (e && e.message ? e.message : JSON.stringify(e)), 'err');
+    } finally {
+      loadingLog.classList.remove('loading');
     }
   }
+  $('#loadModelBtn').onclick = loadLocalModel;
   async function quickPing(){
     try {
       const base = localServerBaseUrl();
@@ -2075,8 +2208,13 @@ const llamaModuleReady = (async () => {
       } else {
         notifyDone('Build Complete', text);
       }
-      setEngineStatus(state.engine.mode === 'offline' ? (state.engine.ctx ? 'Local Ready' : 'Offline') : 'Cloud Ready',
-                       state.engine.mode === 'offline' ? (state.engine.ctx ? 'ready' : '') : 'ready');
+      const localReady = !!(state.engine.ctx || state.engine.desktopServerReady || state.engine.server.model);
+      setEngineStatus(
+        state.engine.mode === 'offline'
+          ? (state.engine.desktopServerReady || state.engine.ctx ? 'Local Ready' : localReady ? 'Local Server Ready' : 'Offline')
+          : 'Cloud Ready',
+        state.engine.mode === 'offline' && !localReady ? '' : 'ready'
+      );
       log('Generation complete (' + (chat.lastHtml ? chat.lastHtml.length : 0) + ' chars).', 'ok');
       return true;
     } catch(e){

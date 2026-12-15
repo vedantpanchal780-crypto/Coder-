@@ -10,3 +10,4 @@ android/captures/
 .DS_Store
 dist/
 www/electron-dist/
+llama-bin/
